@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { API_BASE, parseFastApiDetail } from "../api";
 import { useAuth } from "../hooks/useAuth";
+import { recordsApi } from "../api/records";
 import LabSidebar from "../components/LabSidebar";
 
 const REPORT_TYPES = [
@@ -52,7 +53,7 @@ function LabUploadReport() {
     async function fetchPatient() {
       if (!patientId || !token) return;
       try {
-        const response = await fetch(`${API_BASE}/doctor/patient-by-id/${patientId}`, {
+        const response = await fetch(`${API_BASE}/lab/patient/${encodeURIComponent(patientId)}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
         const data = await response.json().catch(() => ({}));
@@ -334,14 +335,12 @@ function LabUploadReport() {
                 </div>
 
                 <div className="border-t border-slate-100 pt-6 flex justify-between items-center">
-                  <a
-                    href={`${API_BASE}${draftRecord.file_url}`}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button type="button"
+                    onClick={() => recordsApi.openRecordPreview(draftRecord.file_url).catch((err) => setError(err.message))}
                     className="text-teal-600 font-semibold text-sm hover:underline"
                   >
                     View Uploaded File
-                  </a>
+                  </button>
                   <div className="flex gap-3">
                     <button
                       type="button"

@@ -1,6 +1,7 @@
 from typing import Optional, Dict, Any
 from repositories.audit_repo import AuditRepository
 from schemas.audit_schema import AuditLogCreate
+from sqlalchemy.orm import Session
 import json
 
 class AuditService:
@@ -48,3 +49,29 @@ class AuditService:
         )
         
         return self.audit_repo.log_event(audit_in)
+
+
+def log_privacy_event(
+    db: Session, *, actor_id: int, actor_role: str, resource: str, resource_id: int,
+    action: str, outcome: str = "SUCCESS", consent_id: int | None = None,
+    organization_id: int | None = None, commit: bool = True,
+    subject_user_id: int | None = None, reason: str | None = None,
+    previous: str | None = None, current: str | None = None,
+    session_cutoff_us: int | None = None,
+):
+    """Persist security events using only server-defined labels and database identifiers."""
+    metadata = {"action": action, "actor_id": actor_id, "actor_role": actor_role, "consent_id": consent_id}
+    if reason is not None:
+        metadata.update(reason=reason, previous=previous, current=current)
+    if session_cutoff_us is not None:
+        metadata["session_cutoff_us"] = session_cutoff_us
+    entry = AuditLogCreate(
+        event_type=action,
+        entity_type=resource,
+        entity_id=str(resource_id),
+        action=json.dumps(metadata),
+        status=outcome,
+        user_id=subject_user_id if subject_user_id is not None else (actor_id if actor_role != "admin" else None),
+        organization_id=organization_id,
+    )
+    return AuditRepository(db).log_event(entry, commit=commit)

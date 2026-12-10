@@ -46,10 +46,9 @@ class OCRCleaner:
         'tl': 'h',
     }
 
-    # OCR garbage words to remove
+    # True OCR garbage tokens to remove (preserve clinical markers like Rx, Date, No, OR, AND)
     OCR_GARBAGE_WORDS = {
-        'padsx', 'oicgiprbnd', 'dep', 'news', 'fake', 'ple', 'ingot', 'paplegin',
-        'rx', 'md', 'ph', 'reg', 'no', 'mob', 'mobile', 'contact',
+        'padsx', 'oicgiprbnd', 'dep', 'fake', 'ple', 'ingot', 'paplegin',
         'voucher', 'cash', 'credit', 'debit', 'card', 'payment',
         'invoice', 'bill', 'amount', 'total', 'due', 'paid', 'balance',
     }
@@ -166,16 +165,18 @@ class OCRCleaner:
 
     @staticmethod
     def _remove_garbage_words(text: str) -> str:
-        """Remove known OCR garbage words."""
-        words = text.split()
-        filtered_words = []
-        
-        for word in words:
-            word_lower = word.lower().strip('.,;:')
-            if word_lower not in OCRCleaner.OCR_GARBAGE_WORDS:
-                filtered_words.append(word)
-        
-        return ' '.join(filtered_words)
+        """Remove known OCR garbage words while strictly preserving line breaks."""
+        cleaned_lines: List[str] = []
+        for line in text.split('\n'):
+            words = line.split()
+            filtered_words = []
+            for word in words:
+                word_lower = word.lower().strip('.,;:')
+                if word_lower not in OCRCleaner.OCR_GARBAGE_WORDS:
+                    filtered_words.append(word)
+            if filtered_words:
+                cleaned_lines.append(' '.join(filtered_words))
+        return '\n'.join(cleaned_lines)
 
     @staticmethod
     def _preserve_abbreviations(text: str) -> str:

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useCallback, useState } from 'react';
 import { useAuth } from "../hooks/useAuth";
 import OrgAdminSidebar from '../components/OrgAdminSidebar';
 import { organizationApi } from '../api/organizationApi';
@@ -19,7 +19,7 @@ const HospitalDepartments = () => {
 
     const orgVritanId = user?.organization_vritan_id || "demo-vritan-id";
 
-    const fetchData = async () => {
+    const fetchData = useCallback(async () => {
         if (!orgVritanId) return;
         try {
             const [deptRes, branchRes] = await Promise.all([
@@ -38,11 +38,11 @@ const HospitalDepartments = () => {
         } finally {
             setLoading(false);
         }
-    };
+    }, [orgVritanId]);
 
     useEffect(() => {
-        fetchData();
-    }, [orgVritanId]);
+      fetchData();
+    }, [fetchData]);
 
     const handleCreateDepartment = async (e) => {
         e.preventDefault();
@@ -74,7 +74,7 @@ const HospitalDepartments = () => {
         try {
             await organizationApi.updateDepartment(orgVritanId, deptId, { is_active: !currentActive });
             fetchData();
-        } catch (err) {
+        } catch {
             alert("Failed to archive department");
         }
     };
@@ -86,7 +86,7 @@ const HospitalDepartments = () => {
         <div className="flex h-screen bg-slate-50 font-sans">
             <OrgAdminSidebar currentPage="departments" />
             
-            <div className="flex-1 flex flex-col overflow-hidden ml-64">
+            <div className="flex-1 flex flex-col overflow-hidden md:ml-64">
                 <header className="bg-slate-900 px-8 py-5 flex justify-between items-center shadow-md z-10 text-white">
                     <div>
                         <h1 className="text-2xl font-bold">Department Management</h1>

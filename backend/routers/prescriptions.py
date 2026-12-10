@@ -1,8 +1,11 @@
+from settings import local_debug
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from html import escape
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
+from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status, UploadFile, File
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
@@ -10,14 +13,17 @@ from sqlalchemy.orm import Session
 from database import get_db
 from notification_models import Notification
 from models import (
-    AccessRequest,
+    Admin,
+    User,
     Doctor,
+    MedicalRecord,
     MedicineMaster,
     Patient,
     Prescription,
     PrescriptionActivity,
     PrescriptionAuditLog,
     PrescriptionMedicine,
+    PrescriptionVerification,
 )
 from schemas import (
     PrescriptionActivityResponse,
@@ -32,11 +38,17 @@ from schemas import (
     PrescriptionUpdate,
 )
 from security import decode_access_token
+from dependencies.patient_profile import get_active_patient
+from services.audit_service import log_privacy_event
+from services.consent import active_consent
+from services.private_files import IMAGE_TYPES, PRIVATE_HEADERS, signature_data_uri, store_upload
+from appointment_models import Appointment
+from services.prescription_verification import (
+    display_status, is_dispensable, is_fully_dispensed, issue_verification, require_verified_pharmacy, verification_metadata,
+)
 from services.medication_validator import MedicationValidator
 
 router = APIRouter(prefix="/prescriptions", tags=["prescriptions"])
-UPLOAD_DIR = Path(__file__).resolve().parents[1] / "uploads" / "signatures"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def get_current_user_id(authorization: Optional[str] = Header(default=None)) -> int:
@@ -95,53 +107,43 @@ def _now_utc() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def expire_access_requests(db: Session, patient_id: int | None = None) -> None:
-    query = db.query(AccessRequest).filter(
-        AccessRequest.status == "approved",
-        AccessRequest.expires_at.isnot(None),
-        AccessRequest.expires_at <= _now_utc(),
-    )
-    if patient_id is not None:
-        query = query.filter(AccessRequest.patient_id == patient_id)
-
-    expired = query.all()
-    if not expired:
-        return
-    for request in expired:
-        request.status = "expired"
-    db.commit()
-
-
-def verify_doctor_consent(
-    db: Session, doctor_id: int, patient_id: int
-) -> bool:
-    """Verify that doctor has valid consent to access patient records."""
-    doctor = db.query(Doctor).filter(Doctor.user_id == doctor_id).first()
-    if (
-        not doctor
-        or not doctor.is_verified
-        or doctor.verification_status not in ("approved", "VERIFIED")
-    ):
-        return False
-
-    patient_exists = db.query(Patient.id).filter(Patient.id == patient_id).first()
-    if not patient_exists:
-        return False
-
-    expire_access_requests(db, patient_id=patient_id)
-    access_request = (
-        db.query(AccessRequest)
-        .filter(
-            AccessRequest.doctor_id == doctor_id,
-            AccessRequest.patient_id == patient_id,
-            AccessRequest.status == "approved",
-        )
-        .order_by(AccessRequest.id.desc())
-        .first()
+def verify_doctor_consent(db: Session, doctor_id: int, patient_id: int) -> bool:
+    doctor = db.get(Doctor, doctor_id)
+    return bool(
+        doctor and doctor.is_verified and (doctor.verification_status or "").upper() in ("APPROVED", "VERIFIED")
+        and active_consent(db, doctor_id=doctor_id, patient_id=patient_id)
     )
 
-    expires_at = access_request.expires_at if access_request else None
-    return bool(access_request and expires_at and expires_at > _now_utc())
+
+def _validate_reader(db: Session, user_id: int, role: str):
+    if role == "admin":
+        admin = db.get(Admin, user_id)
+        if admin and admin.is_active:
+            return admin
+    else:
+        user = db.get(User, user_id)
+        if user and user.role == role and user.verification_status not in ("REJECTED", "SUSPENDED"):
+            return user
+    raise HTTPException(status_code=403, detail="Invalid or inactive account")
+
+
+def _authorize_prescription_read(db: Session, prescription: Prescription, user_id: int, role: str):
+    _validate_reader(db, user_id, role)
+    consent = None
+    allowed = role == "admin"
+    if role == "patient":
+        allowed = prescription.patient.user_id == user_id
+    elif role == "doctor":
+        clinician = db.get(Doctor, user_id)
+        if clinician and clinician.is_verified and (clinician.verification_status or "").upper() in ("APPROVED", "VERIFIED"):
+            consent = active_consent(db, doctor_id=user_id, patient_id=prescription.patient_id)
+            allowed = prescription.doctor_id == user_id or consent is not None
+
+    log_privacy_event(db, actor_id=user_id, actor_role=role, resource="prescription",
+                      resource_id=prescription.id, action="prescription_read",
+                      outcome="SUCCESS" if allowed else "DENIED", consent_id=consent.id if consent else None)
+    if not allowed:
+        raise HTTPException(status_code=403, detail="Access to this prescription is not authorized")
 
 
 def _prescription_medicine_from_payload(
@@ -364,7 +366,7 @@ def create_prescription(
     )
     
     # Send notifications (simulated SMS log and SMTP trigger)
-    print(f"[SMS NOTIFICATION] To {patient.mobile}: Dr. {doctor.full_name} has created a new prescription {prescription_id} for you.")
+    local_debug("[PRESCRIPTION] Patient notification prepared")
     
     try:
         from services.email_service import send_prescription_notification_email
@@ -377,7 +379,7 @@ def create_prescription(
             prescription_id=prescription_id,
         )
     except Exception as e:
-        print(f"Failed to send email notification: {e}")
+        local_debug(f"Failed to send email notification: {e}")
         
     # Refresh to get medicines
     db.refresh(new_prescription)
@@ -389,6 +391,7 @@ def create_prescription(
 def list_prescriptions(
     user_id: int = Depends(get_current_user_id),
     user_role: str = Depends(get_current_user_role),
+    x_patient_profile_id: str | None = Header(None, alias="X-Patient-Profile-ID"),
     search: Optional[str] = None,
     patient_id: Optional[int] = None,
     doctor_id: Optional[int] = None,
@@ -399,6 +402,7 @@ def list_prescriptions(
 ):
     """List prescriptions with filtering and search (Admin/Doctor/Patient)."""
     
+    reader = _validate_reader(db, user_id, user_role)
     query = db.query(Prescription).filter(Prescription.deleted_at.is_(None))
     
     # Apply role-based filtering
@@ -406,21 +410,7 @@ def list_prescriptions(
         # Doctors can only see their own prescriptions
         query = query.filter(Prescription.doctor_id == user_id)
     elif user_role == "patient":
-        # Resolve active patient from request context
-        from dependencies.patient_profile import get_active_patient
-        from fastapi import Request
-        # Retrieve X-Patient-Profile-ID from header if possible
-        req = db.query(User).filter(User.id == user_id).first()
-        try:
-            # Simple retrieval using the active profile helper by mocking dependency call
-            patient = get_active_patient(authorization, req, db)
-        except Exception:
-            patient = db.query(Patient).filter(Patient.user_id == user_id, Patient.is_primary == True).first()
-        if not patient:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Patient profile not found",
-            )
+        patient = get_active_patient(x_patient_profile_id, reader, db)
         query = query.filter(Prescription.patient_id == patient.id)
     elif user_role == "admin":
         pass
@@ -464,6 +454,8 @@ def list_prescriptions(
     # Apply pagination
     prescriptions = query.order_by(Prescription.created_at.desc()).offset(skip).limit(limit).all()
     
+    log_privacy_event(db, actor_id=user_id, actor_role=user_role, resource="prescription_collection",
+                      resource_id=user_id, action="prescription_read")
     return prescriptions
 
 
@@ -487,6 +479,7 @@ def update_prescription(
     prescription = (
         db.query(Prescription)
         .filter(Prescription.prescription_id == prescription_id, Prescription.deleted_at.is_(None))
+        .with_for_update()
         .first()
     )
     
@@ -503,6 +496,9 @@ def update_prescription(
             detail="You can only update your own prescriptions",
         )
     
+    if is_dispensable(db, prescription):
+        raise HTTPException(status_code=409, detail="Finalized dispensing quantities are signed. Issue a new prescription to make changes.")
+
     # Check 1-hour edit rule
     if prescription.created_at:
         created_at = prescription.created_at
@@ -591,6 +587,7 @@ def delete_prescription(
     prescription = (
         db.query(Prescription)
         .filter(Prescription.prescription_id == prescription_id, Prescription.deleted_at.is_(None))
+        .with_for_update()
         .first()
     )
     
@@ -654,6 +651,7 @@ def get_doctor_prescriptions(
             detail="Only doctors can access this endpoint",
         )
     
+    _validate_reader(db, user_id, user_role)
     query = db.query(Prescription).filter(
         Prescription.doctor_id == user_id,
         Prescription.deleted_at.is_(None)
@@ -674,6 +672,8 @@ def get_doctor_prescriptions(
     
     prescriptions = query.order_by(Prescription.created_at.desc()).offset(skip).limit(limit).all()
     
+    log_privacy_event(db, actor_id=user_id, actor_role=user_role, resource="prescription_collection",
+                      resource_id=user_id, action="prescription_read")
     return prescriptions
 
 
@@ -681,6 +681,7 @@ def get_doctor_prescriptions(
 def get_patient_prescriptions(
     user_id: int = Depends(get_current_user_id),
     user_role: str = Depends(get_current_user_role),
+    x_patient_profile_id: str | None = Header(None, alias="X-Patient-Profile-ID"),
     search: Optional[str] = None,
     skip: int = 0,
     limit: int = 100,
@@ -694,13 +695,8 @@ def get_patient_prescriptions(
             detail="Only patients can access this endpoint",
         )
     
-    patient = db.query(Patient).filter(Patient.user_id == user_id).first()
-    if not patient:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Patient profile not found",
-        )
-    
+    reader = _validate_reader(db, user_id, user_role)
+    patient = get_active_patient(x_patient_profile_id, reader, db)
     query = db.query(Prescription).filter(
         Prescription.patient_id == patient.id,
         Prescription.deleted_at.is_(None)
@@ -743,12 +739,14 @@ def get_patient_prescriptions(
             "doctor_specialization": doctor.specialization if doctor else None,
             "doctor_hospital": doctor.hospital if doctor else "",
             "doctor_phone": doctor.phone if doctor else "",
-            "doctor_signature_url": doctor.signature_image_url if doctor else None,
+            "doctor_signature_url": signature_data_uri(doctor.signature_image_url) if doctor else None,
             "patient_name": patient.full_name,
             "patient_uid": patient.patient_uid,
         }
         responses.append(PrescriptionDetailResponse(**response_dict))
     
+    log_privacy_event(db, actor_id=user_id, actor_role=user_role, resource="prescription_collection",
+                      resource_id=user_id, action="prescription_read")
     return responses
 
 
@@ -773,27 +771,8 @@ def get_prescription(
             detail="Prescription not found",
         )
     
-    if user_role == "doctor":
-        if prescription.doctor_id != user_id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You can only view your own prescriptions",
-            )
-    elif user_role == "patient":
-        patient = db.query(Patient).filter(Patient.user_id == user_id).first()
-        if not patient or prescription.patient_id != patient.id:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="You can only view your own prescriptions",
-            )
-    elif user_role == "admin":
-        pass
-    else:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You are not authorized to view prescriptions.",
-        )
-    
+    _authorize_prescription_read(db, prescription, user_id, user_role)
+
     doctor = db.query(Doctor).filter(Doctor.user_id == prescription.doctor_id).first()
     patient = db.query(Patient).filter(Patient.id == prescription.patient_id).first()
     
@@ -818,7 +797,7 @@ def get_prescription(
         "doctor_specialization": doctor.specialization if doctor else None,
         "doctor_hospital": doctor.hospital if doctor else "",
         "doctor_phone": doctor.phone if doctor else "",
-        "doctor_signature_url": doctor.signature_image_url if doctor else None,
+        "doctor_signature_url": signature_data_uri(doctor.signature_image_url) if doctor else None,
         "patient_name": patient.full_name if patient else "",
         "patient_uid": patient.patient_uid if patient else "",
     }
@@ -846,20 +825,8 @@ def view_prescription_html(
     if not prescription:
         raise HTTPException(status_code=404, detail="Prescription not found")
         
-    # Verify access permission / doctor consent
-    if user_role == "doctor":
-        if prescription.doctor_id != user_id:
-            if not verify_doctor_consent(db, user_id, prescription.patient_id):
-                raise HTTPException(status_code=403, detail="You do not have consent to view this prescription.")
-    elif user_role == "patient":
-        patient = db.query(Patient).filter(Patient.user_id == user_id).first()
-        if not patient or prescription.patient_id != patient.id:
-            raise HTTPException(status_code=403, detail="You are not authorized to view this prescription.")
-    elif user_role == "admin":
-        pass
-    else:
-        raise HTTPException(status_code=403, detail="Invalid role")
-        
+    _authorize_prescription_read(db, prescription, user_id, user_role)
+
     doctor = db.query(Doctor).filter(Doctor.user_id == prescription.doctor_id).first()
     patient = db.query(Patient).filter(Patient.id == prescription.patient_id).first()
     
@@ -868,18 +835,19 @@ def view_prescription_html(
     for m in prescription.medicines:
         med_rows += f"""
         <tr>
-            <td style="padding: 10px; border-bottom: 1px solid #eee;"><strong>{m.medicine_name}</strong></td>
-            <td style="padding: 10px; border-bottom: 1px solid #eee;">{m.strength or m.dosage or ''}</td>
-            <td style="padding: 10px; border-bottom: 1px solid #eee;">{m.frequency}</td>
-            <td style="padding: 10px; border-bottom: 1px solid #eee;">{m.duration}</td>
-            <td style="padding: 10px; border-bottom: 1px solid #eee;">{m.food_instruction}</td>
-            <td style="padding: 10px; border-bottom: 1px solid #eee;">{m.special_instruction or '-'}</td>
+            <td style="padding: 10px; border-bottom: 1px solid #eee;"><strong>{escape(str(m.medicine_name))}</strong></td>
+            <td style="padding: 10px; border-bottom: 1px solid #eee;">{escape(str(m.strength or m.dosage or ''))}</td>
+            <td style="padding: 10px; border-bottom: 1px solid #eee;">{escape(str(m.frequency))}</td>
+            <td style="padding: 10px; border-bottom: 1px solid #eee;">{escape(str(m.duration))}</td>
+            <td style="padding: 10px; border-bottom: 1px solid #eee;">{escape(str(m.food_instruction))}</td>
+            <td style="padding: 10px; border-bottom: 1px solid #eee;">{escape(str(m.special_instruction or '-'))}</td>
         </tr>
         """
         
     signature_img = ""
-    if doctor and doctor.signature_image_url:
-        signature_img = f'<img src="{doctor.signature_image_url}" alt="Doctor Signature" style="max-height: 80px; display: block; margin-top: 10px;">'
+    signature_uri = signature_data_uri(doctor.signature_image_url) if doctor else None
+    if signature_uri:
+        signature_img = f'<img src="{signature_uri}" alt="Doctor Signature" style="max-height: 80px; display: block; margin-top: 10px;">'
     else:
         signature_img = '<p style="color: #999; font-style: italic; margin-top: 10px;">Digitally signed</p>'
         
@@ -887,7 +855,7 @@ def view_prescription_html(
     <!DOCTYPE html>
     <html>
     <head>
-        <title>Prescription - {prescription.prescription_id}</title>
+        <title>Prescription - {escape(str(prescription.prescription_id))}</title>
         <meta charset="utf-8">
         <style>
             body {{ font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #333; line-height: 1.5; margin: 40px; }}
@@ -916,17 +884,17 @@ def view_prescription_html(
         </style>
     </head>
     <body>
-        <button class="print-button" onclick="window.print()">Print Prescription</button>
+        <button class="print-button" onclick="window.local_debug()">Print Prescription</button>
         <div class="prescription-box">
             <div class="header">
                 <div class="hospital-details">
-                    <h2>{doctor.hospital if doctor else 'Vritan Clinic'}</h2>
-                    <p>Dr. {doctor.full_name if doctor else 'Verified Physician'}</p>
-                    <p>{doctor.specialization if doctor else 'General Medicine'}</p>
-                    <p>Phone: {doctor.phone if doctor else 'N/A'}</p>
+                    <h2>{escape(str(doctor.hospital if doctor else 'Vritan Clinic'))}</h2>
+                    <p>Dr. {escape(str(doctor.full_name if doctor else 'Verified Physician'))}</p>
+                    <p>{escape(str(doctor.specialization if doctor else 'General Medicine'))}</p>
+                    <p>Phone: {escape(str(doctor.phone if doctor else 'N/A'))}</p>
                 </div>
                 <div class="prescription-meta">
-                    <p><strong>Prescription ID:</strong> {prescription.prescription_id}</p>
+                    <p><strong>Prescription ID:</strong> {escape(str(prescription.prescription_id))}</p>
                     <p><strong>Date:</strong> {prescription.created_at.strftime('%Y-%m-%d %H:%M')}</p>
                     <p><strong>Follow-up:</strong> {prescription.follow_up_date.strftime('%Y-%m-%d') if prescription.follow_up_date else 'N/A'}</p>
                 </div>
@@ -934,23 +902,23 @@ def view_prescription_html(
             
             <div class="patient-details">
                 <div>
-                    <p><strong>Patient Name:</strong> {patient.full_name if patient else 'N/A'}</p>
-                    <p><strong>Patient ID:</strong> {patient.patient_uid if patient else 'N/A'}</p>
+                    <p><strong>Patient Name:</strong> {escape(str(patient.full_name if patient else 'N/A'))}</p>
+                    <p><strong>Patient ID:</strong> {escape(str(patient.patient_uid if patient else 'N/A'))}</p>
                 </div>
                 <div>
-                    <p><strong>Gender / Blood Group:</strong> {patient.gender or 'N/A'} / {patient.blood_group or 'N/A'}</p>
+                    <p><strong>Gender / Blood Group:</strong> {escape(str(patient.gender or 'N/A'))} / {escape(str(patient.blood_group or 'N/A'))}</p>
                     <p><strong>Age:</strong> {((datetime.now(timezone.utc).date() - patient.date_of_birth).days // 365) if (patient and patient.date_of_birth) else 'N/A'} years</p>
                 </div>
             </div>
             
             <div class="complaints">
                 <h4>Symptoms</h4>
-                <p>{prescription.symptoms}</p>
+                <p>{escape(str(prescription.symptoms))}</p>
             </div>
             
             <div class="complaints">
                 <h4>Diagnosis</h4>
-                <p>{prescription.diagnosis}</p>
+                <p>{escape(str(prescription.diagnosis))}</p>
             </div>
             
             <div class="complaints">
@@ -972,13 +940,13 @@ def view_prescription_html(
                 </table>
             </div>
             
-            {f'<div class="complaints"><h4>Additional Advice / Notes</h4><p>{prescription.notes}</p></div>' if prescription.notes else ''}
+            {f'<div class="complaints"><h4>Additional Advice / Notes</h4><p>{escape(str(prescription.notes))}</p></div>' if prescription.notes else ''}
             
             <div class="footer">
                 <div class="signature-section">
                     <p style="margin: 0; font-size: 12px; color: #666;">Prescribing Doctor Signature:</p>
                     {signature_img}
-                    <p style="margin: 5px 0 0 0; font-size: 14px; font-weight: bold;">Dr. {doctor.full_name if doctor else ''}</p>
+                    <p style="margin: 5px 0 0 0; font-size: 14px; font-weight: bold;">Dr. {escape(str(doctor.full_name if doctor else ''))}</p>
                 </div>
                 <div style="text-align: right; font-size: 12px; color: #999;">
                     <p>This is a digitally verified prescription.</p>
@@ -989,7 +957,10 @@ def view_prescription_html(
     </body>
     </html>
     """
-    return HTMLResponse(content=html_content, status_code=200)
+    return HTMLResponse(content=html_content, headers={
+        **PRIVATE_HEADERS,
+        "Content-Security-Policy": "sandbox allow-modals; default-src 'none'; img-src data:; style-src 'unsafe-inline'",
+    })
 
 
 @router.get("/{prescription_id}/activities", response_model=list[PrescriptionActivityResponse])
@@ -1088,68 +1059,46 @@ def upload_doctor_signature(
             detail="Only image files are allowed",
         )
     
-    # Validate file size (max 5MB)
-    MAX_FILE_SIZE = 5 * 1024 * 1024
-    file.file.seek(0, 2)  # Seek to end
-    file_size = file.file.tell()
-    file.file.seek(0)  # Seek back to beginning
-    
-    if file_size > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="File size must be less than 5MB",
-        )
-    
-    # Generate unique filename
-    import uuid
-    file_extension = file.filename.split(".")[-1] if "." in file.filename else "png"
-    unique_filename = f"{user_id}_{uuid.uuid4().hex}.{file_extension}"
-    file_path = UPLOAD_DIR / unique_filename
-    
-    # Save file
-    try:
-        with open(file_path, "wb") as buffer:
-            buffer.write(file.file.read())
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Could not save file: {str(e)}",
-        )
-    
-    # Update doctor profile
+    extension = Path(file.filename or "").suffix.lower()
+    if extension not in IMAGE_TYPES:
+        raise HTTPException(status_code=400, detail="Only PNG and JPEG signatures are supported")
     doctor = db.query(Doctor).filter(Doctor.user_id == user_id).first()
     if not doctor:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Doctor profile not found",
-        )
-    
-    # Delete old signature if exists
-    if doctor.signature_image_url:
-        try:
-            old_path = Path(doctor.signature_image_url.replace("/uploads/signatures/", str(UPLOAD_DIR) + "/"))
-            if old_path.exists():
-                old_path.unlink()
-        except Exception:
-            pass
-    
-    # Update with new signature URL
-    doctor.signature_image_url = f"/uploads/signatures/{unique_filename}"
+        raise HTTPException(status_code=404, detail="Doctor profile not found")
+    doctor.signature_image_url = store_upload(file.file, extension, "signatures", limit=5 * 1024 * 1024)
     db.commit()
-    
+
     return {"message": "Signature uploaded successfully", "signature_url": doctor.signature_image_url}
+
+
+class FinalizedMedicine(BaseModel):
+    name: str = Field(min_length=1, max_length=255, pattern=r"\S")
+    dosage: str = Field(min_length=1, max_length=50, pattern=r"\S")
+    frequency: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    duration: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    instructions: str = Field(default="", max_length=1000)
+    route: str = Field(default="", max_length=100)
+    quantity: int = Field(gt=0, le=100000)
 
 
 class FinalizePrescriptionRequest(BaseModel):
     appointment_id: str | None = None
     patient_id: int | None = None
-    diagnosis: str
+    diagnosis: str = Field(min_length=1, pattern=r"\S")
     chief_complaint: str | None = None
     clinical_notes: str | None = None
     lab_orders: dict | None = None
-    medicines: list[dict]
+    medicines: list[FinalizedMedicine] = Field(min_length=1, max_length=100)
     follow_up_notes: str | None = None
     auto_generate_qr: bool = True
+    request_id: UUID | None = None
+
+
+def _latest_verification(db: Session, target: Prescription | MedicalRecord):
+    column = PrescriptionVerification.prescription_id if isinstance(target, Prescription) else PrescriptionVerification.medical_record_id
+    return db.query(PrescriptionVerification).filter(column == target.id).order_by(
+        PrescriptionVerification.id.desc(),
+    ).first()
 
 
 @router.post("/finalize")
@@ -1159,91 +1108,82 @@ def finalize_prescription(
     user_role: str = Depends(get_current_user_role),
     db: Session = Depends(get_db),
 ):
-    """Finalize prescription and automatically generate QR code & PDF."""
-    import uuid
+    _validate_reader(db, user_id, user_role)
+    clinician = db.query(Doctor).filter_by(user_id=user_id).with_for_update().first() if user_role == "doctor" else None
+    if not clinician or not clinician.is_verified or (clinician.verification_status or "").upper() not in ("APPROVED", "VERIFIED"):
+        raise HTTPException(status_code=403, detail="Only verified doctors can finalize prescriptions")
 
-    if user_role != "doctor":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only doctors can finalize prescriptions",
-        )
-
-    presc_id = f"VR-RX-{uuid.uuid4().hex[:8].upper()}"
-    qr_code_id = f"VR-QR-{uuid.uuid4().hex[:8].upper()}"
-
-    # Target patient: find patient from appointment or first patient fallback
     patient_id = req.patient_id
-    if not patient_id and req.appointment_id:
-        from appointment_models import Appointment
-        apt = db.query(Appointment).filter(
-            (Appointment.id == req.appointment_id) | (Appointment.appointment_uid == req.appointment_id)
-        ).first()
-        if apt:
-            patient_id = apt.patient_id
+    if req.appointment_id:
+        reference = req.appointment_id
+        match = Appointment.id == int(reference) if reference.isdecimal() else Appointment.appointment_uid == reference
+        appointment = db.query(Appointment).filter(
+            match, Appointment.doctor_id == user_id, Appointment.is_deleted.is_(False),
+        ).with_for_update().first()
+        if not appointment or appointment.status not in ("In Progress", "Consultation Started", "Completed"):
+            raise HTTPException(status_code=403, detail="An assigned consultation is required")
+        if patient_id is not None and patient_id != appointment.patient_id:
+            raise HTTPException(status_code=409, detail="The prescription patient does not match the appointment")
+        patient_id = appointment.patient_id
+    elif not patient_id or not verify_doctor_consent(db, user_id, patient_id):
+        raise HTTPException(status_code=403, detail="Active patient approval is required")
 
-    if not patient_id:
-        patient = db.query(Patient).first()
-        patient_id = patient.id if patient else 1
+    target = db.get(Patient, patient_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Patient not found")
 
-    # Create DB Prescription record
-    new_rx = Prescription(
-        prescription_id=presc_id,
-        doctor_id=user_id,
-        patient_id=patient_id,
-        diagnosis=req.diagnosis,
-        symptoms=req.chief_complaint or "Consultation encounter",
-        notes=req.follow_up_notes or req.clinical_notes,
-        status="ACTIVE",
-        created_by=user_id,
-    )
-    db.add(new_rx)
-    db.commit()
-    db.refresh(new_rx)
-
-    # Add prescribed medicines
-    for med in req.medicines:
-        rx_med = PrescriptionMedicine(
-            prescription_id=new_rx.id,
-            medicine_name=med.get("name", "Medicine"),
-            strength=med.get("dosage", "As advised"),
-            unit="mg",
-            quantity=1,
-            route="Oral",
-            frequency=med.get("frequency", "1-0-1"),
-            duration=med.get("duration", "5 days"),
-            food_instruction=med.get("instructions", "Take after food"),
+    uid = uuid5(NAMESPACE_URL, f"vritan:finalize:{user_id}:{req.request_id}") if req.request_id else uuid4()
+    reference = f"VR-RX-{uid.hex.upper()}"
+    rx = db.query(Prescription).filter_by(prescription_id=reference).with_for_update().first()
+    if rx:
+        if rx.patient_id != patient_id or rx.deleted_at:
+            raise HTTPException(status_code=409, detail="The finalization request was already used")
+        verification = _latest_verification(db, rx)
+    else:
+        rx = Prescription(
+            prescription_id=reference, doctor_id=user_id, patient_id=patient_id, status="ACTIVE",
+            diagnosis=req.diagnosis, symptoms=req.chief_complaint or "Consultation encounter",
+            chief_complaint=req.chief_complaint, clinical_findings=req.clinical_notes,
+            notes=req.follow_up_notes or req.clinical_notes, created_by=user_id,
         )
-        db.add(rx_med)
-
-    # Emit notification to patient
-    target_patient = db.query(Patient).filter(Patient.id == patient_id).first()
-    if target_patient:
-        notif = Notification(
-            user_id=target_patient.user_id,
-            title="New Prescription Issued",
-            message=f"Dr. issued prescription {presc_id} with diagnosis: {req.diagnosis}. Scannable QR code is ready.",
-            category="Pharmacy",
-            type="success",
-            priority="High",
-            action_url="/dashboard/prescriptions",
-        )
-        db.add(notif)
-
-    db.commit()
+        db.add(rx)
+        db.flush()
+        for med in req.medicines:
+            db.add(PrescriptionMedicine(
+                prescription_id=rx.id, medicine_name=med.name.strip(), strength=med.dosage.strip(),
+                unit="", route=med.route.strip(), quantity=med.quantity, frequency=med.frequency.strip(),
+                duration=med.duration.strip(), food_instruction="", special_instruction=med.instructions.strip(),
+            ))
+        db.add(PrescriptionActivity(
+            prescription_id=rx.id, activity_type="FINALIZED_FOR_DISPENSING",
+            description="Doctor finalized explicit dispensing quantities",
+            actor_id=user_id, actor_role="doctor", actor_name=clinician.full_name or "Doctor",
+        ))
+        verification = issue_verification(db, rx, user_id, user_role) if req.auto_generate_qr else None
+        db.add(Notification(
+            user_id=target.user_id, title="New Prescription Issued", message=f"Prescription {reference} is available.",
+            category="Pharmacy", type="success", priority="High", action_url="/dashboard/prescriptions",
+        ))
+        db.commit()
 
     return {
         "status": "FINALIZED",
-        "prescription_id": presc_id,
-        "qr_code_url": qr_code_id,
-        "pdf_url": f"/prescriptions/{new_rx.id}/view",
-        "message": "Prescription finalized. QR Code and PDF generated automatically.",
+        "id": rx.id,
+        "prescription_id": rx.prescription_id,
+        "verification": verification_metadata(db, verification) if verification else None,
+        "pdf_url": f"/prescriptions/{rx.prescription_id}/view",
     }
 
 
-# --- QR Verification Schemas ---
 class QRGenerateRequest(BaseModel):
-    medical_record_id: Optional[int] = None
-    prescription_id: Optional[int] = None
+    medical_record_id: int | None = Field(default=None, gt=0)
+    prescription_id: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def require_one_target(self):
+        if (self.prescription_id is None) == (self.medical_record_id is None):
+            raise ValueError("Specify exactly one prescription target")
+        return self
 
 
 class QRRevokeRequest(BaseModel):
@@ -1283,7 +1223,8 @@ def is_eligible_for_qr(record_or_prescription, db: Session) -> bool:
         return True
     else:
         # MedicalRecord
-        if record_or_prescription.record_type != "prescription":
+        if (record_or_prescription.record_type != "prescription"
+                or record_or_prescription.ai_status == "MANUAL_REVIEW_REQUIRED"):
             return False
             
         # Check if any medicine requires manual review
@@ -1306,124 +1247,86 @@ def is_eligible_for_qr(record_or_prescription, db: Session) -> bool:
         return False
 
 
-def log_qr_audit(
-    db: Session,
-    user_id: Optional[int],
-    event_type: str, # QR_GENERATED, QR_VIEWED, QR_VERIFIED, QR_REVOKED
-    verification_id: str,
-    action: str,
-    status: str = "SUCCESS",
-    ip_address: Optional[str] = None
-):
-    from org_models import AuditLog
-    import uuid
-    db_audit = AuditLog(
-        event_id=str(uuid.uuid4().hex),
-        user_id=user_id,
-        event_type=event_type,
-        entity_type="PrescriptionVerification",
-        entity_id=verification_id,
-        action=action,
-        status=status,
-        ip_address=ip_address
-    )
-    db.add(db_audit)
-    db.commit()
-
-
 # --- QR Code API Endpoints ---
+def _qr_target(db: Session, request: QRGenerateRequest, *, lock: bool = False) -> Prescription | MedicalRecord:
+    if request.prescription_id is not None:
+        query = db.query(Prescription).filter(Prescription.id == request.prescription_id, Prescription.deleted_at.is_(None))
+    else:
+        query = db.query(MedicalRecord).filter(MedicalRecord.id == request.medical_record_id)
+    target = (query.with_for_update() if lock else query).first()
+    if not target or isinstance(target, MedicalRecord) and target.record_type != "prescription":
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    return target
+
+
+def _require_qr_owner(db: Session, target: Prescription | MedicalRecord, user_id: int, role: str):
+    actor = _validate_reader(db, user_id, role)
+    if role != "patient" or target.patient.user_id != actor.id:
+        raise HTTPException(status_code=403, detail="Patient ownership is required")
+
+
+def _require_qr_display_access(db: Session, target: Prescription | MedicalRecord, user_id: int, role: str):
+    if role == "patient":
+        _require_qr_owner(db, target, user_id, role)
+    elif role == "doctor" and isinstance(target, Prescription) and target.doctor_id == user_id:
+        _authorize_prescription_read(db, target, user_id, role)
+    else:
+        raise HTTPException(status_code=403, detail="Only the patient or the issuing doctor can display the verification QR")
+
+
 @router.post("/verify/generate")
 def generate_verification_qr(
     req: QRGenerateRequest,
     user_id: int = Depends(get_current_user_id),
     user_role: str = Depends(get_current_user_role),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    if user_role != "patient":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only patients can generate verification QR codes for their prescriptions."
-        )
-
-    from models import Patient, MedicalRecord, Prescription, PrescriptionVerification
-    patient = db.query(Patient).filter(Patient.user_id == user_id).first()
-    if not patient:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Patient profile not found"
-        )
-
-    # Resolve prescription target
-    target = None
-    if req.medical_record_id:
-        target = db.query(MedicalRecord).filter(MedicalRecord.id == req.medical_record_id).first()
-        if not target:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Medical record not found.")
-        if target.patient_id != patient.id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Ownership mismatch.")
-    elif req.prescription_id:
-        target = db.query(Prescription).filter(Prescription.id == req.prescription_id).first()
-        if not target:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Digital prescription not found.")
-        if target.patient_id != patient.id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Ownership mismatch.")
-    else:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Specify either medical_record_id or prescription_id.")
-
-    # Check eligibility
-    if not is_eligible_for_qr(target, db):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This prescription is not clinically authorized for QR generation. It requires manual review."
-        )
-
-    # Check if active one already exists
-    filter_args = {}
-    if req.medical_record_id:
-        filter_args["medical_record_id"] = req.medical_record_id
-    else:
-        filter_args["prescription_id"] = req.prescription_id
-
-    existing = db.query(PrescriptionVerification).filter_by(status="active", **filter_args).first()
-    if existing:
-        return {
-            "verification_id": existing.verification_id,
-            "status": existing.status,
-            "created_at": existing.created_at.isoformat(),
-            "expires_at": existing.expires_at.isoformat() if existing.expires_at else None
-        }
-
-    # Generate opaque verification id
-    import secrets
-    opaque_id = "vritan-rx-" + secrets.token_urlsafe(24)
-
-    new_ver = PrescriptionVerification(
-        medical_record_id=req.medical_record_id,
-        prescription_id=req.prescription_id,
-        verification_id=opaque_id,
-        status="active",
-        created_by=user_id,
-        expires_at=datetime.utcnow() + timedelta(days=30)
-    )
-    db.add(new_ver)
+    target = _qr_target(db, req, lock=True)
+    _require_qr_owner(db, target, user_id, user_role)
+    if isinstance(target, Prescription) and is_fully_dispensed(db, target.id):
+        raise HTTPException(status_code=409, detail="This prescription has already been dispensed")
+    if not is_eligible_for_qr(target, db) or isinstance(target, Prescription) and target.status != "ACTIVE":
+        raise HTTPException(status_code=400, detail="This prescription requires manual review before QR issuance")
+    verification = issue_verification(db, target, user_id, user_role)
     db.commit()
-    db.refresh(new_ver)
+    return verification_metadata(db, verification)
 
-    # Log audit
-    log_qr_audit(
-        db=db,
-        user_id=user_id,
-        event_type="QR_GENERATED",
-        verification_id=opaque_id,
-        action=f"Generated verification QR code for prescription ID {req.medical_record_id or req.prescription_id}"
-    )
 
-    return {
-        "verification_id": new_ver.verification_id,
-        "status": new_ver.status,
-        "created_at": new_ver.created_at.isoformat(),
-        "expires_at": new_ver.expires_at.isoformat() if new_ver.expires_at else None
-    }
+@router.get("/verify/status")
+def get_verification_status(
+    req: QRGenerateRequest = Query(),
+    user_id: int = Depends(get_current_user_id),
+    user_role: str = Depends(get_current_user_role),
+    db: Session = Depends(get_db),
+):
+    target = _qr_target(db, req)
+    _require_qr_display_access(db, target, user_id, user_role)
+    latest = _latest_verification(db, target)
+    return verification_metadata(db, latest) if latest else {"status": "not_issued"}
+
+
+@router.get("/verify/image")
+def render_verification_image(
+    req: QRGenerateRequest = Query(),
+    user_id: int = Depends(get_current_user_id),
+    user_role: str = Depends(get_current_user_role),
+    db: Session = Depends(get_db),
+):
+    import cv2
+    from fastapi.responses import Response
+
+    target = _qr_target(db, req)
+    _require_qr_display_access(db, target, user_id, user_role)
+    latest = _latest_verification(db, target)
+    if not latest or display_status(db, latest) != "active":
+        raise HTTPException(status_code=409, detail="An active verification token is required")
+    matrix = cv2.QRCodeEncoder_create().encode(latest.verification_id)
+    matrix = cv2.copyMakeBorder(matrix, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+    image = cv2.resize(matrix, None, fx=8, fy=8, interpolation=cv2.INTER_NEAREST)
+    encoded, png = cv2.imencode(".png", image)
+    if not encoded:
+        raise HTTPException(status_code=500, detail="The verification image could not be rendered")
+    return Response(png.tobytes(), media_type="image/png", headers=PRIVATE_HEADERS)
 
 
 @router.post("/verify/revoke")
@@ -1431,48 +1334,24 @@ def revoke_verification_qr(
     req: QRRevokeRequest,
     user_id: int = Depends(get_current_user_id),
     user_role: str = Depends(get_current_user_role),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    from models import Patient, PrescriptionVerification
-    
-    verification = db.query(PrescriptionVerification).filter(
-        PrescriptionVerification.verification_id == req.verification_id
-    ).first()
+    verification = db.query(PrescriptionVerification).filter_by(verification_id=req.verification_id).with_for_update().first()
     if not verification:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="QR verification record not found.")
-
-    if verification.status != "active":
-        return {"message": "Verification is already inactive.", "status": verification.status}
-
-    # Ownership check: must be the patient owning the prescription
-    patient = db.query(Patient).filter(Patient.user_id == user_id).first()
-    if not patient:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Ownership mismatch.")
-
-    patient_id = None
-    if verification.medical_record:
-        patient_id = verification.medical_record.patient_id
-    elif verification.prescription:
-        patient_id = verification.prescription.patient_id
-
-    if patient_id != patient.id and user_role != "admin":
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Ownership mismatch.")
-
-    # Revoke verification
-    verification.status = "revoked"
-    verification.revoked_at = datetime.utcnow()
-    db.commit()
-
-    # Log audit
-    log_qr_audit(
-        db=db,
-        user_id=user_id,
-        event_type="QR_REVOKED",
-        verification_id=req.verification_id,
-        action=f"Revoked verification QR code"
-    )
-
-    return {"message": "Verification QR code successfully revoked.", "status": "revoked"}
+        raise HTTPException(status_code=404, detail="QR verification record not found")
+    target = verification.prescription or verification.medical_record
+    if not target:
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    if user_role == "admin":
+        _validate_reader(db, user_id, user_role)
+    else:
+        _require_qr_owner(db, target, user_id, user_role)
+    if verification.status != "revoked":
+        verification.status = "revoked"
+        verification.revoked_at = _now_utc()
+        log_privacy_event(db, actor_id=user_id, actor_role=user_role, resource="prescription_verification",
+                          resource_id=verification.id, action="QR_REVOKED")
+    return {"message": "Verification QR code revoked", "status": "revoked"}
 
 
 @router.get("/verify/{verification_id}")
@@ -1483,6 +1362,7 @@ def verify_prescription_qr(
     db: Session = Depends(get_db)
 ):
     from models import User, Patient, Doctor, PrescriptionVerification
+    _validate_reader(db, user_id, user_role)
     
     verification = db.query(PrescriptionVerification).filter(
         PrescriptionVerification.verification_id == verification_id
@@ -1490,30 +1370,21 @@ def verify_prescription_qr(
     if not verification:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="QR verification record not found.")
 
-    # Expiry/revocation checks
-    if verification.status == "revoked":
-        return {
-            "valid": False,
-            "status": "revoked",
-            "message": "This prescription QR code has been revoked by the patient."
-        }
-    if verification.expires_at and verification.expires_at < datetime.utcnow():
-        return {
-            "valid": False,
-            "status": "expired",
-            "message": "This prescription QR code has expired."
-        }
+    target = verification.prescription or verification.medical_record
+    if not target or (verification.prescription_id is not None and verification.medical_record_id is not None):
+        raise HTTPException(status_code=404, detail="Prescription not found")
+    if isinstance(target, Prescription) and target.deleted_at:
+        raise HTTPException(status_code=404, detail="Prescription not found")
 
+    consent_id = None
     # Enforce RBAC / Ownership check
     if user_role == "patient":
-        patient = db.query(Patient).filter(Patient.user_id == user_id).first()
-        prescription_patient_id = verification.medical_record.patient_id if verification.medical_record else verification.prescription.patient_id
-        if not patient or prescription_patient_id != patient.id:
+        if target.patient.user_id != user_id:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Ownership mismatch.")
     elif user_role == "doctor":
         doctor = db.query(Doctor).filter(Doctor.user_id == user_id).first()
-        if not doctor:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Doctor profile not found.")
+        if not doctor or not doctor.is_verified or (doctor.verification_status or "").upper() not in ("APPROVED", "VERIFIED"):
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Verified doctor access required.")
         
         is_authorized = False
         if verification.prescription and verification.prescription.doctor_id == user_id:
@@ -1521,14 +1392,23 @@ def verify_prescription_qr(
         else:
             patient_id = verification.medical_record.patient_id if verification.medical_record else verification.prescription.patient_id
             if verify_doctor_consent(db, user_id, patient_id):
-                is_authorized = True
+                consent = active_consent(db, patient_id=patient_id, doctor_id=user_id)
+                if consent:
+                    is_authorized = True
+                    consent_id = consent.id
         
         if not is_authorized:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Active doctor consent required.")
-    elif user_role in ("pharmacist", "admin"):
-        pass
-    else:
-         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied. Unauthorized role.")
+    elif user_role == "pharmacist":
+        require_verified_pharmacy(db, user_id)
+    elif user_role != "admin":
+        raise HTTPException(status_code=403, detail="Access denied. Unauthorized role.")
+
+    effective_status = display_status(db, verification)
+    if isinstance(target, Prescription) and target.status != "ACTIVE":
+        effective_status = "inactive"
+    if effective_status != "active":
+        return {"valid": False, "status": effective_status}
 
     # Extract minimum required details
     ref = ""
@@ -1536,11 +1416,16 @@ def verify_prescription_qr(
     org = ""
     issued_at = None
     medicines = []
+    dispensable = is_dispensable(db, verification.prescription)
+    qr_purpose = "pharmacy_dispensing" if dispensable else "document_sharing"
+    verification_tier = "doctor_approved" if verification.prescription else "unverified_extraction"
 
     if verification.medical_record:
         rec = verification.medical_record
         ref = f"RX-REC-{rec.id}"
-        issued_at = rec.uploaded_at
+        issued_at = getattr(rec, "prescription_issue_date", None)
+        dispensable = False
+        qr_purpose = "document_sharing"
         
         import json
         structured = {}
@@ -1551,6 +1436,9 @@ def verify_prescription_qr(
                 pass
         issued_by = structured.get("doctor_or_hospital") or "Uploaded Medical Prescription"
         org = structured.get("doctor_or_hospital") or "Unknown Hospital/Clinic"
+        ev = structured.get("extraction_evidence") if isinstance(structured, dict) else None
+        if isinstance(ev, dict) and ev.get("review_status") == "patient_confirmed":
+            verification_tier = "patient_confirmed_not_doctor_approved"
         
         # Medicines
         parsed_meds = []
@@ -1564,9 +1452,13 @@ def verify_prescription_qr(
                 if isinstance(m, dict):
                     medicines.append({
                         "name": m.get("name", ""),
+                        "strength": m.get("strength") or "",
                         "dosage": m.get("dosage", ""),
+                        "route": m.get("route") or "",
                         "frequency": m.get("frequency", ""),
                         "duration": m.get("duration", ""),
+                        "formulation": m.get("formulation") or "",
+                        "relationship_type": m.get("relationship_type") or "required",
                         "instructions": m.get("instructions") or m.get("food_instructions") or ""
                     })
     elif verification.prescription:
@@ -1584,25 +1476,22 @@ def verify_prescription_qr(
                 "dosage": m.dosage,
                 "frequency": m.frequency,
                 "duration": m.duration,
-                "instructions": m.special_instruction or m.food_instruction or ""
+                "instructions": m.special_instruction or m.food_instruction or "",
+                "quantity": m.quantity if dispensable else None,
             })
 
     # Track verification timestamp
-    verification.last_verified_at = datetime.utcnow()
-    db.commit()
+    verification.last_verified_at = _now_utc()
 
-    # Log audit
-    log_qr_audit(
-        db=db,
-        user_id=user_id,
-        event_type="QR_VERIFIED",
-        verification_id=verification_id,
-        action=f"Verified prescription authenticity for reference {ref}"
-    )
+    log_privacy_event(db, actor_id=user_id, actor_role=user_role, resource="prescription_verification",
+                      resource_id=verification.id, action="QR_VERIFIED", consent_id=consent_id)
 
     return {
         "valid": True,
         "status": "active",
+        "dispensable": dispensable,
+        "qr_purpose": qr_purpose,
+        "verification_tier": verification_tier,
         "prescription_reference": ref,
         "issued_by": issued_by,
         "organization": org,

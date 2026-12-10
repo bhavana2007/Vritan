@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { API_BASE, parseFastApiDetail } from "../api";
 import { useAuth } from "../hooks/useAuth";
+import { recordsApi } from "../api/records";
 import LabSidebar from "../components/LabSidebar";
 
 function LabUploadHistory() {
@@ -90,14 +91,12 @@ function LabUploadHistory() {
                           </span>
                         </td>
                         <td className="py-4 px-2">
-                          <a
-                            href={`${API_BASE}${record.file_url}`}
-                            target="_blank"
-                            rel="noreferrer"
+                          <button type="button"
+                            onClick={() => recordsApi.openRecordPreview(record.file_url).catch((err) => setError(err.message))}
                             className="text-teal-600 font-semibold text-sm hover:underline"
                           >
                             View Document
-                          </a>
+                          </button>
                         </td>
                       </tr>
                     ))}

@@ -1,11 +1,11 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import api from "../services/api";
 import { useAuth } from "../hooks/useAuth";
 import LabSidebar from "../components/LabSidebar";
 import ProfileImageUpload from "../components/ProfileImageUpload";
 
 function LabProfile() {
-  const { user, login } = useAuth();
+  const { token, updateUser } = useAuth();
   const [profile, setProfile] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -16,27 +16,26 @@ function LabProfile() {
     phone: "",
   });
 
-  useEffect(() => {
-    fetchProfile();
-  }, []);
-
-  const fetchProfile = async () => {
+  const fetchProfile = useCallback(async () => {
     try {
-      const response = await api.get("/lab/me");
-      setProfile(response.data);
+      const data = await api.get("/lab/me");
+      setProfile(data);
       setFormData({
-        phone: response.data.phone || "",
+        phone: data.phone || "",
       });
-    } catch (err) {
+    } catch {
       setError("Failed to load profile details.");
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchProfile();
+  }, [fetchProfile]);
 
   const handleImageUploaded = (imageUrl) => {
-    const updatedUser = { ...user, profile_image_url: imageUrl };
-    login(updatedUser, localStorage.getItem("token"));
+    updateUser(token, { profile_image_url: imageUrl });
     fetchProfile();
   };
 
@@ -53,7 +52,7 @@ function LabProfile() {
       setIsEditing(false);
       fetchProfile();
       setTimeout(() => setSuccess(""), 3000);
-    } catch (err) {
+    } catch {
       setError("Failed to update profile.");
     }
   };

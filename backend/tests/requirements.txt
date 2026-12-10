@@ -1,0 +1,5 @@
+# Local QR interoperability checks only. Application services do not decode QR images.
+zxing-cpp==3.1.1
+pytest>=7.0.0,<10
+pytest-mock>=3.10.0,<4
+httpx>=0.27,<1

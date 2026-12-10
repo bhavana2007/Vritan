@@ -144,7 +144,12 @@ class MedicalDictionary:
         'amlong', 'clopivas', 'ecosprin', 'montair',
         'ventolin', 'asthalin', 'seroflo',
         'thyronorm', 'eltroxin',
-        'thyrox', 'amphotericin', 'amphotericin b',
+        'thyrox', 'amphotericin', 'amphotericin b', 'liposomal amphotericin b',
+        'conventional amphotericin b', 'amphotericin b deoxycholate',
+        'ambisome', 'fungisome', 'fungizone', 'abelcet',
+        'voriconazole', 'posaconazole', 'fluconazole', 'itraconazole',
+        'caspofungin', 'micafungin', 'vancomycin', 'meropenem', 'piperacillin',
+        'tazobactam', 'colistin', 'linezolid', 'teicoplanin',
     }
     
     # WHO Essential Medicines (subset)
@@ -165,7 +170,9 @@ class MedicalDictionary:
         'fluoxetine', 'sertraline',
         'donepezil',
         'multivitamin', 'calcium', 'iron', 'folic acid',
-        'amphotericin', 'amphotericin b',
+        'amphotericin', 'amphotericin b', 'liposomal amphotericin b',
+        'conventional amphotericin b', 'amphotericin b deoxycholate',
+        'vancomycin', 'fluconazole',
     }
     
     # Body parts and organs (NEVER medicines)
@@ -207,6 +214,9 @@ class MedicalDictionary:
         'sex', 'date', 'time', 'signature', 'advice', 'note', 'follow', 'up',
         'visit', 'lab', 'test', 'centre', 'center', 'road', 'street',
         'pharmacy', 'medical', 'store', 'address', 'city', 'state', 'pin', 'code',
+        'or', 'and', 'liposomal', 'conventional', 'tablet', 'capsule', 'syrup',
+        'injection', 'inj', 'tab', 'cap', 'syp', 'iv', 'im', 'oral', 'daily',
+        'once', 'twice', 'thrice', 'days', 'weeks', 'months', 'sos', 'prn', 'stat',
     }
     
     # Common English words (unlikely to be medicines)

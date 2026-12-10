@@ -1,7 +1,9 @@
+import os
+
 import requests
 
 def test_api():
-    token = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxNzgiLCJyb2xlIjoicGF0aWVudCIsImVtYWlsIjpudWxsLCJtb2JpbGUiOiI5Nzg1NDI4MDQwIiwiaXNfdmVyaWZpZWQiOnRydWUsImV4cCI6MTc4ODAxNjk1OSwiaWF0IjoxNzg3NDEyMTU5fQ.PcQEmS0GpDv5qyQK4EQy4cQu_5qg7SzieL931MZUjT8"
+    token = os.environ["VRITAN_DEV_TEST_TOKEN"]
     headers = {
         "Authorization": f"Bearer {token}",
         "X-Patient-Profile-ID": "26"

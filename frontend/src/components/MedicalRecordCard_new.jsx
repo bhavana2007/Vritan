@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import PrescriptionQr from "./PrescriptionQr";
+import { useState } from "react";
 import { prescriptionsApi } from "../api/prescriptions";
 
 function formatDateLong(value) {
@@ -89,7 +90,11 @@ function CompactMedicineRow({ medicine, searchQuery = "", detailed = false }) {
   );
 }
 
-function MedicalRecordCard({
+function MedicalRecordCard(props) {
+  return props.record ? <MedicalRecordContent {...props} /> : null;
+}
+
+function MedicalRecordContent({
   record,
   searchQuery = "",
   onView,
@@ -99,8 +104,6 @@ function MedicalRecordCard({
   deleting = false,
   showDelete = false,
 }) {
-  if (!record) return null;
-
   const [isGenerating, setIsGenerating] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
@@ -112,13 +115,16 @@ function MedicalRecordCard({
   // Local confirmation state
   const [isConfirmed, setIsConfirmed] = useState(false);
 
-  const [localQrStatus, setLocalQrStatus] = useState(record.qr_status);
-  const [localQrVerificationId, setLocalQrVerificationId] = useState(record.qr_verification_id);
+  const [qrUpdate, setQrUpdate] = useState(null);
+  const currentUpdate = qrUpdate && qrUpdate.id === record.id
+    && qrUpdate.originalStatus === record.qr_status && qrUpdate.originalToken === record.qr_verification_id
+    ? qrUpdate : null;
+  const localQrStatus = currentUpdate ? currentUpdate.status : record.qr_status;
+  const localQrVerificationId = currentUpdate ? currentUpdate.token : record.qr_verification_id;
 
-  useEffect(() => {
-    setLocalQrStatus(record.qr_status);
-    setLocalQrVerificationId(record.qr_verification_id);
-  }, [record.qr_status, record.qr_verification_id]);
+  function updateQr(status, token) {
+    setQrUpdate({ id: record.id, originalStatus: record.qr_status, originalToken: record.qr_verification_id, status, token });
+  }
 
   let structured = {};
   if (record.ai_structured_data) {
@@ -127,7 +133,7 @@ function MedicalRecordCard({
     } else if (typeof record.ai_structured_data === "string") {
       try {
         structured = JSON.parse(record.ai_structured_data) || {};
-      } catch (e) {
+      } catch {
         structured = {};
       }
     }
@@ -153,13 +159,13 @@ function MedicalRecordCard({
   const medicines = Array.isArray(record?.detected_medicines)
     ? record.detected_medicines
     : (typeof record?.detected_medicines === "string"
-      ? (() => { try { const parsed = JSON.parse(record.detected_medicines); return Array.isArray(parsed) ? parsed : []; } catch (e) { return []; } })()
+      ? (() => { try { const parsed = JSON.parse(record.detected_medicines); return Array.isArray(parsed) ? parsed : []; } catch { return []; } })()
       : []);
 
   const conditions = Array.isArray(record?.probable_conditions)
     ? record.probable_conditions
     : (typeof record?.probable_conditions === "string"
-      ? (() => { try { const parsed = JSON.parse(record.probable_conditions); return Array.isArray(parsed) ? parsed : []; } catch (e) { return []; } })()
+      ? (() => { try { const parsed = JSON.parse(record.probable_conditions); return Array.isArray(parsed) ? parsed : []; } catch { return []; } })()
       : []);
 
   const isPrescription = documentType.toLowerCase() === "prescription" || record.record_type.toLowerCase() === "prescription";
@@ -173,7 +179,7 @@ function MedicalRecordCard({
   const hasUnverifiedMedicines = unverifiedCount > 0;
   const verifiedCount = medicines.length - unverifiedCount;
 
-  const qrUrl = `https://verify.vritan.in/rx/${localQrVerificationId}`;
+  const qrUrl = new URL("/rx/" + encodeURIComponent(localQrVerificationId), window.location.origin).href;
 
   const handleGenerateQR = async (e) => {
     if (e) {
@@ -186,8 +192,7 @@ function MedicalRecordCard({
         ? { prescription_id: record.id }
         : { medical_record_id: record.id };
       const response = await prescriptionsApi.generateQR(payload);
-      setLocalQrStatus(response.status);
-      setLocalQrVerificationId(response.verification_id);
+      updateQr(response.status, response.verification_id);
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error(err);
@@ -213,8 +218,7 @@ function MedicalRecordCard({
     setIsRevoking(true);
     try {
       await prescriptionsApi.revokeQR({ verification_id: localQrVerificationId });
-      setLocalQrStatus("revoked");
-      setLocalQrVerificationId(null);
+      updateQr("revoked", null);
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error(err);
@@ -306,7 +310,11 @@ function MedicalRecordCard({
     }
 
     // State D: QR_REVOKED
-    if (localQrStatus === "revoked") {
+    if (localQrStatus === "used") {
+      return <span className="text-xs font-semibold text-slate-600">Already dispensed</span>;
+    }
+
+    if (["revoked", "expired"].includes(localQrStatus)) {
       return (
         <div className="flex items-center gap-2">
           <span className="font-bold text-red-700 flex items-center gap-1 bg-red-50 px-2 py-1 rounded border border-red-100 text-[10px] sm:text-xs">
@@ -524,10 +532,10 @@ function MedicalRecordCard({
             <div className="text-sm font-bold text-slate-500 mt-0.5">Prescription Verification</div>
             
             <div className="inline-block p-4 border border-slate-200 rounded-xl bg-slate-50/50 mt-4 mb-4 shadow-inner">
-              <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(qrUrl)}`}
-                alt="Prescription Authenticity QR Code"
-                className="w-48 h-48 block mx-auto rounded"
+              <PrescriptionQr
+                prescriptionId={isDigital ? Number(record.id) : undefined}
+                recordId={isDigital ? undefined : Number(record.id)}
+                showLink={false}
               />
             </div>
             

@@ -103,12 +103,15 @@ def test_gemini_cannot_override_patient(setup_database):
     mock_chat.send_message.side_effect = [mock_response, mock_response2]
     agent.chat = mock_chat
     agent.client = True # bypass API check
-    agent.state["appointment_state"] = "CONFIRMED" # Bypass the confirmation guard to test the next step
-    
-    # The tools_handler.book_appointment does NOT accept patient_id
-    # Therefore, TypeError should be caught by the generic Exception handler in agent.py
-    
-    result = asyncio.run(agent.process_user_input("Book it"))
+    agent.state.update(
+        appointment_state="READY_FOR_CONFIRMATION", doctor=1, department=1,
+        branch=1, organization=1, date="2026-08-11", time="10:00 AM", slot=1,
+        appointment_type="Hospital",
+    )
+
+    with patch.object(agent.tools_handler, "book_appointment") as book:
+        asyncio.run(agent.process_user_input("Book it"))
+        book.assert_not_called()
     assert agent.state["appointment_state"] == "BOOKING_FAILED"
 
 # TEST 5: book_appointment cannot execute before explicit confirmation.
@@ -143,10 +146,12 @@ def test_booking_guard_premature_booking_fails(setup_database):
     agent.chat = mock_chat
     agent.client = True
     
-    result = asyncio.run(agent.process_user_input("Book me an appointment"))
-    
-    assert agent.state["appointment_state"] == "READY_FOR_CONFIRMATION"
-    assert result == "I need your confirmation before booking. Should I proceed?"
+    with patch.object(agent.tools_handler, "book_appointment") as book:
+        result = asyncio.run(agent.process_user_input("Book me an appointment"))
+        book.assert_not_called()
+    assert agent.state["appointment_state"] == "IDLE"
+    assert agent.state["slot"] is None
+    assert "I need your confirmation for an available appointment" in result
 
 # TEST 6: After confirmation, booking is performed for the authenticated patient only.
 def test_booking_is_performed_for_authenticated_patient(setup_database):
@@ -185,7 +190,7 @@ def test_websocket_rejects_missing_token():
              pass
 
 # TEST 8: Gemini 429 -> AI_QUOTA_EXCEEDED
-def test_gemini_quota_exceeded(setup_database):
+def test_gemini_quota_exceeded(setup_database, monkeypatch):
     db, patient_a, _ = setup_database
     agent = VoiceAgentCore(db=db, patient=patient_a)
     
@@ -193,12 +198,14 @@ def test_gemini_quota_exceeded(setup_database):
     mock_chat.send_message.side_effect = Exception("429 RESOURCE_EXHAUSTED: Quota exceeded for: generativelanguage.googleapis.com/generate_content_free_tier_requests")
     agent.chat = mock_chat
     agent.client = True
+    monkeypatch.setattr(agent, "api_key", "test-only")
     
     result = asyncio.run(agent.process_user_input("hello"))
+    mock_chat.send_message.assert_called_once_with("hello")
     assert result == "AI_QUOTA_EXCEEDED"
 
 # TEST 9: Gemini Parse Failure -> AI_PARSE_ERROR
-def test_gemini_parse_error(setup_database):
+def test_gemini_parse_error(setup_database, monkeypatch):
     db, patient_a, _ = setup_database
     agent = VoiceAgentCore(db=db, patient=patient_a)
     
@@ -206,8 +213,10 @@ def test_gemini_parse_error(setup_database):
     mock_chat.send_message.side_effect = Exception("Failed to parse JSON response from provider")
     agent.chat = mock_chat
     agent.client = True
+    monkeypatch.setattr(agent, "api_key", "test-only")
     
     result = asyncio.run(agent.process_user_input("hello"))
+    mock_chat.send_message.assert_called_once_with("hello")
     assert result == "AI_PARSE_ERROR"
 
 # TEST 10: Gemini Other Failure -> AI_PROVIDER_UNAVAILABLE

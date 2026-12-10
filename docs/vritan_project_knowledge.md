@@ -212,10 +212,15 @@ Provides clinical utilities, prescription builders, and timeline views.
 - **Affiliation Map**: Can be affiliated with one or more organization branches as full-time or visiting consultants.
 - **Vitals Input**: BP, HR, Temperature, SpO2, height, weight, BMI computation.
 
-### C. Hospital Organization Module
-Handles complex multi-tenant enterprise business setups.
-- **Structure**: Parent organization (`organizations` table) -> Branches (`branches` table) -> Departments (`departments` table) -> Branch Affiliations.
-- **Staff Control**: Hospital admins can invite, approve, transfer, and terminate doctor branch associations.
+### C. Hospital Portal
+
+Branch Admins operate the Hospital Portal. Hospital representatives use the same portal for legal organization registration, branch onboarding, and organization-wide administration. The [stakeholder inventory](stakeholder-inventory.md) describes both roles and the audit findings.
+
+- An `Organization` owns branches and departments. Each `OrganizationMembership` ties an existing user to an organization and, for a `branch_admin` assignment, to a branch. Multiple users can hold branch assignments, and one user can administer multiple authorized branches. An `admin` membership with no branch preserves the hospital representative's organization-wide authority.
+- Hospital registration creates the representative and organization membership. Branch creation verifies the representative's email and then the nominated administrator's email. Super Admin approval activates the branch and adds its administrator membership. Administrators can enroll with an invitation or sign in using their existing credentials. Organization and branch approvals, account approval, and active membership govern workspace availability.
+- Unified login at `/login/hospital` and account switching lead to `/hospital/dashboard`. Account workspace tokens identify the role, organization and selected branch. API requests revalidate that scope. Appointments, patient operations, location, branch documents, diagnostic totals and laboratory affiliations use authorized branches. Organization-wide profile changes, onboarding, staff administration and analytics remain available to representatives within their organization.
+- Doctor accounts and professional verification are independent of hospital membership. Affiliation changes affect the corresponding organization and branch. A transfer requires the doctor's confirmation and preserves unrelated affiliations and historical rows.
+- Patient record consent is granted to an identified doctor and has an expiry and revocation lifecycle. An administrator's organization membership, appointment history, or linked doctor role supplies no consent for an administrator session. The organization medical-record list and download enforce that boundary. Branch administrative documents are separately authorized.
 
 ### D. Super Admin Module
 The regulatory overhead panel of the platform.
@@ -419,9 +424,9 @@ Register/Submit Certs ---> Admin Verify ---> Dashboard (Vitals/Queue) ---> Patie
 1. **Queue Management Widget**: List of patients scheduled for the day with appointment status badges (`Checked-In`, `Consultation Started`, `Completed`).
 2. **Clinical Insights Widget**: AI-driven medical trends for the patient under consultation.
 
-### Hospital/Organization Admin Portal
-1. **Branch Affiliation Mapping**: Add new physical clinics or departments.
-2. **Staff Roster Controller**: Track working hours, shift slots, and active/inactive personnel logs.
+### Hospital Portal
+
+The dashboard and navigation use the active workspace. Branch administrators see their selected branch's operations and can open Account and workspaces to switch assignments. Hospital representatives see the organization's overview and onboarding and governance functions. Both historical dashboard URLs redirect to `/hospital/dashboard`.
 
 ### Super Admin Portal
 1. **Verification Queue**: Document preview modal for reviewing doctor licenses, clinic registrations, and identity certificates.
@@ -470,7 +475,8 @@ Vritan enforces strict role authorization logic.
 | :--- | :--- | :--- | :--- |
 | **Patient** | Personal files & locker | Read/write own health metrics; authorize access keys | Cannot view other patients; cannot write prescriptions |
 | **Doctor** | Consultation & Prescriptions | Search patients; write prescriptions; view approved records | Cannot access records without explicit consent approvals |
-| **Hospital Admin** | Organizational configuration | Manage branches, staff roles, and rosters | Cannot write prescriptions; cannot view patient clinical charts |
+| **Hospital representative** (`hospital_admin`) | Assigned organization | Onboard branches, manage organization profile, departments, staff, affiliations and organization-wide analytics | Clinical access requires patient consent for the requesting workspace |
+| **Branch administrator** (`branch_admin`) | Selected approved branch assignment | Branch operations, consultation location, diagnostic totals, laboratory affiliations and branch compliance documents | Organization-wide administration and sibling branch operations require separate authorization |
 | **Lab Technician** | Diagnostic uploads | Upload reports; update test parameters | Cannot alter prescriptions; cannot view patient locker history |
 | **Super Admin** | System regulation | Approve/reject registrations; review global logs | Cannot write clinical prescriptions; cannot view patient vaults |
 
@@ -568,7 +574,7 @@ graph TD
 - **Total Implemented Modules**: 7 (Patient, Doctor, Organization, Lab Portal, Admin Portal, AI Core, Auth Core)
 - **Database Tables**: 23 Relational Tables
 - **Main REST API Endpoints**: ~45 Endpoints
-- **Supported User Roles**: 6 (Patient, Doctor, Hospital Admin, Lab Technician, Pharmacist, Government Authority, Super Admin)
+- **Supported user roles**: Patient, Doctor, Hospital Representative, Branch Administrator, Lab Technician, Pharmacist, Government Authority and Super Admin.
 - **AI Core Orchestrations**: Document classification, OCR cleaning, Gemini schema mapping, validation.
 
 ---

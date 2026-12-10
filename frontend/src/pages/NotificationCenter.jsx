@@ -1,16 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { apiClient } from "../api/client";
 import { useAuth } from "../hooks/useAuth";
 import { useNavigate } from "react-router-dom";
 
 const NotificationCenter = () => {
-    const { token, user } = useAuth();
+    const { token } = useAuth();
     const navigate = useNavigate();
     const [activeTab, setActiveTab] = useState('All');
     const [notifications, setNotifications] = useState([]);
     const [loading, setLoading] = useState(true);
 
-    const tabs = ['All', 'Appointment', 'Pharmacy', 'Laboratory', 'System'];
+    const tabs = ['All', 'Admin', 'Appointment', 'Pharmacy', 'Laboratory', 'System'];
 
     useEffect(() => {
         async function fetchNotifications() {
@@ -42,7 +42,9 @@ const NotificationCenter = () => {
         if (!notif.read_at) {
             try {
                 await apiClient.put(`/notifications/${notif.notification_uid}/read`);
-            } catch(e) {}
+            } catch {
+                // Continue navigation even if marking read fails.
+            }
         }
         if (notif.action_url) {
             navigate(notif.action_url);
@@ -111,7 +113,19 @@ const NotificationCenter = () => {
                                         </div>
                                         <div className="flex-1">
                                             <div className="flex justify-between items-start mb-1">
-                                                <h3 className="font-bold text-lg">{notif.title}</h3>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <h3 className="font-bold text-lg">{notif.title}</h3>
+                                                    {notif.recipient_role && (
+                                                        <span className="px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-teal-800 text-xs font-bold uppercase tracking-wide">
+                                                            {notif.recipient_role.replaceAll('_', ' ')}
+                                                        </span>
+                                                    )}
+                                                    {notif.entity_uid && (
+                                                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-xs font-mono font-semibold">
+                                                            {notif.entity_uid}
+                                                        </span>
+                                                    )}
+                                                </div>
                                                 <span className="text-xs font-bold uppercase tracking-wider opacity-60">
                                                     {new Date(notif.created_at).toLocaleString()}
                                                 </span>

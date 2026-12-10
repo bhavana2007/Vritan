@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import DoctorSidebar from '../components/DoctorSidebar';
 import { apiClient } from '../api/client';
@@ -10,23 +10,17 @@ const DoctorAppointments = () => {
     const [stats, setStats] = useState({ today: 0, waiting: 0, completed: 0, missed: 0 });
     const [isLoading, setIsLoading] = useState(true);
 
-    useEffect(() => {
-        fetchAppointments();
-        const interval = setInterval(fetchAppointments, 5000);
-        return () => clearInterval(interval);
-    }, []);
-
     const handleStartConsultation = async (uid) => {
         try {
             await apiClient.put(`/api/v1/appointments/${uid}/start`);
             navigate(`/doctor/consultation/${uid}`);
         } catch (error) {
             console.error("Failed to start appointment:", error);
-            alert("Failed to start consultation.");
+            alert(error.message || "Failed to start consultation.");
         }
     };
 
-    const fetchAppointments = async () => {
+    const fetchAppointments = useCallback(async () => {
         try {
             const data = await apiClient.get('/api/v1/appointments/my-appointments');
             
@@ -86,6 +80,7 @@ const DoctorAppointments = () => {
                     time: apt.start_time,
                     type: apt.appointment_type || 'N/A',
                     status: apt.status,
+                    canStart: apt.can_start,
                     wait: apt.status === 'Waiting' ? '10 mins' : (apt.status === 'Checked-In' ? '0 mins' : '-')
                 });
                 return acc;
@@ -97,19 +92,29 @@ const DoctorAppointments = () => {
         } finally {
             setIsLoading(false);
         }
-    };
+    }, []);
+
+    useEffect(() => {
+        fetchAppointments();
+        const interval = setInterval(fetchAppointments, 5000);
+        return () => clearInterval(interval);
+    }, [fetchAppointments]);
 
     const getAppointmentAction = (apt) => {
+        if (apt.canStart) {
+            return (
+                <button
+                    onClick={() => handleStartConsultation(apt.uid || apt.id)}
+                    className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 shadow-sm transition-all group-hover:-translate-y-0.5"
+                >
+                    Start Consultation
+                </button>
+            );
+        }
         switch(apt.status) {
-            case 'Confirmed':
-                return (
-                    <button 
-                        onClick={() => handleStartConsultation(apt.uid || apt.id)}
-                        className="px-4 py-2 bg-emerald-600 text-white rounded-lg text-sm font-medium hover:bg-emerald-700 shadow-sm transition-all group-hover:-translate-y-0.5"
-                    >
-                        Start Consultation
-                    </button>
-                );
+            case 'Consultation Started':
+            case 'Prescription Generated':
+            case 'Lab Tests Ordered':
             case 'In Progress':
                 return (
                     <button 
@@ -120,6 +125,15 @@ const DoctorAppointments = () => {
                     </button>
                 );
             case 'Completed':
+                return (
+                    <button
+                        type="button"
+                        onClick={() => navigate(`/doctor/consultation/${apt.uid || apt.id}`)}
+                        className="px-4 py-2 bg-slate-200 text-slate-700 rounded-lg text-sm font-medium hover:bg-slate-300"
+                    >
+                        View Consultation
+                    </button>
+                );
             case 'Cancelled':
             case 'Missed':
                 return (

@@ -3,7 +3,7 @@ import json
 from datetime import date, datetime, timezone
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, EmailStr, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, EmailStr, Field, field_validator, model_validator
 
 def _to_utc(v: datetime) -> datetime:
     if v.tzinfo is None:
@@ -11,6 +11,7 @@ def _to_utc(v: datetime) -> datetime:
     return v
 
 UTCDateTime = Annotated[datetime, AfterValidator(_to_utc)]
+OptionalProfileText = Annotated[str, BeforeValidator(lambda value: "" if value is None else value)]
 
 
 def normalize_mobile_digits(value: str) -> str:
@@ -153,6 +154,11 @@ class AdminLoginRequest(BaseModel):
     password: str = Field(..., min_length=1)
 
 
+class GoogleLoginRequest(BaseModel):
+    firebase_id_token: str = Field(..., min_length=1)
+    expected_role: str | None = None
+
+
 class AdminProfile(BaseModel):
     id: int
     role: Literal["admin"] = "admin"
@@ -210,6 +216,10 @@ class UserPublic(BaseModel):
     email: str = ""
     mobile: str = ""
     hospital: str = ""
+    organization_id: int | None = None
+    branch_id: int | None = None
+    branch_name: str | None = None
+    vritan_id: str | None = None
     organization_vritan_id: str = ""
     is_verified: bool = False
     verification_status: str = "approved"
@@ -249,6 +259,7 @@ class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     user: UserPublic
+    account_token: str | None = None
 
 
 class PatientProfile(BaseModel):
@@ -267,6 +278,11 @@ class PatientProfile(BaseModel):
     aadhaar_number: str | None = None
     insurance_provider: str | None = None
     insurance_policy_number: str | None = None
+
+    @field_validator("mobile", "full_name", "patient_uid", mode="before")
+    @classmethod
+    def empty_text_for_missing_value(cls, value: str | None) -> str:
+        return value or ""
 
     model_config = {"from_attributes": True}
 
@@ -308,12 +324,12 @@ class DoctorResetPasswordRequest(BaseModel):
 
 
 class DoctorProfile(BaseModel):
-    full_name: str = ""
-    email: str = ""
-    phone: str = ""
-    hospital: str = ""
+    full_name: OptionalProfileText = ""
+    email: OptionalProfileText = ""
+    phone: OptionalProfileText = ""
+    hospital: OptionalProfileText = ""
     specialization: str | None = None
-    medical_license_number: str = ""
+    medical_license_number: OptionalProfileText = ""
     years_of_experience: int | None = None
     profile_image_url: str | None = None
     verification_document_url: str | None = None
@@ -335,18 +351,33 @@ class PatientSearchResult(BaseModel):
 
 class DetectedMedicine(BaseModel):
     name: str | None = None
+    active_ingredient: str | None = None
+    active_ingredients: list[str] = Field(default_factory=list)
+    strength: str | None = None
     dosage: str | None = None
     frequency: str | None = None
     duration: str | None = None
+    dosage_form: str | None = None
+    formulation: str | None = None
+    release_mechanism: str | None = None
     food_instructions: str | None = None
     instructions: str | None = None
     confidence: float | None = None
+    field_confidence: dict[str, Any] = Field(default_factory=dict)
+    field_status: dict[str, str] = Field(default_factory=dict)
+    source_evidence: list[dict[str, Any]] = Field(default_factory=list)
     validation_reason: str | None = None
     match_type: str | None = None
     formulation_metadata: list[str] = Field(default_factory=list)
     generic_name: str | None = None
     brand_name: str | None = None
     route: str | None = None
+    relationship_type: str = "required"
+    treatment_group_id: str | None = None
+    condition_trigger: str | None = None
+    requires_manual_review: bool | None = None
+    unverified: bool | None = None
+    verification_status: str | None = None
 
     model_config = {"extra": "allow", "from_attributes": True}
 
@@ -364,10 +395,17 @@ class MedicalRecordPublic(BaseModel):
     original_filename: str
     display_title: str = ""
     uploaded_at: UTCDateTime | None = None
+    prescription_issue_date: date | None = None
+    prescription_date_raw: str | None = None
+    prescription_date_status: str | None = None
+    consultation_date: date | None = None
+    extraction_date: UTCDateTime | None = None
+    last_modified_at: UTCDateTime | None = None
     notes: str | None = None
     extracted_text: str | None = None
     cleaned_text: str | None = None
     detected_medicines: list[DetectedMedicine] = Field(default_factory=list)
+    treatment_groups: list[dict[str, Any]] = Field(default_factory=list)
     probable_conditions: list[str] = Field(default_factory=list)
     ai_structured_data: dict[str, Any] | None = None
     confidence_score: float | None = None # New field for overall confidence
@@ -384,15 +422,22 @@ class MedicalRecordPublic(BaseModel):
     document_title: str | None = None
     condition: str | None = None
     condition_status: str | None = None
-    component_confidence: dict[str, float] | None = None
+    component_confidence: dict[str, Any] | None = None
     ai_status: str | None = None
-    
+    clinical_verification_status: str | None = None
+    patient_confirmed: bool = False
+    dispensable: bool = False
+
     laboratory_id: int | None = None
     technician_id: int | None = None
     verification_status: str | None = None
     laboratory_name: str | None = None
     qr_status: str = "none"
     qr_verification_id: str | None = None
+    extraction_version: int = 1
+    last_reanalyzed_at: UTCDateTime | None = None
+    pending_reanalysis: dict[str, Any] | None = None
+    extraction_versions: list[dict[str, Any]] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
 
@@ -451,12 +496,12 @@ class MedicalRecordPublic(BaseModel):
 
 class AdminDoctorPublic(BaseModel):
     user_id: int
-    full_name: str = ""
-    email: str = ""
-    phone: str = ""
-    hospital: str = ""
+    full_name: OptionalProfileText = ""
+    email: OptionalProfileText = ""
+    phone: OptionalProfileText = ""
+    hospital: OptionalProfileText = ""
     specialization: str | None = None
-    medical_license_number: str = ""
+    medical_license_number: OptionalProfileText = ""
     years_of_experience: int | None = None
     verification_document_url: str | None = None
     is_verified: bool = False
@@ -731,7 +776,7 @@ class LabDashboardStats(BaseModel):
     pending_ai: int
     total_uploads: int
     patients_served: int
-    success_rate: int
+    success_rate: int | None
     recent_uploads: list[MedicalRecordPublic]
 
 

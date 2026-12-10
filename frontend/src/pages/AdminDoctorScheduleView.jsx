@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import OrgAdminSidebar from '../components/OrgAdminSidebar';
 import DoctorSchedule from './DoctorSchedule';
@@ -12,30 +12,31 @@ const AdminDoctorScheduleView = () => {
     const [slots, setSlots] = useState([]);
     const [loadingSlots, setLoadingSlots] = useState(false);
 
-    const fetchSlots = async () => {
-        setLoadingSlots(true);
-        try {
-            const data = await apiClient.get(`/api/v1/appointments/slots?doctor_id=${doctorId}&date=${selectedDate}`);
-            setSlots(data || []);
-        } catch (error) {
-            console.error("Failed to load slots", error);
-            setSlots([]);
-        } finally {
-            setLoadingSlots(false);
-        }
-    };
-
     useEffect(() => {
-        if (activeTab === 'calendar') {
-            fetchSlots();
+        if (activeTab !== 'calendar') return;
+        const controller = new AbortController();
+        async function fetchSlots() {
+            setLoadingSlots(true);
+            try {
+                const data = await apiClient.get(`/api/v1/appointments/slots?doctor_id=${doctorId}&date=${selectedDate}`, { signal: controller.signal });
+                if (!controller.signal.aborted) setSlots(data || []);
+            } catch (error) {
+                if (controller.signal.aborted) return;
+                console.error("Failed to load slots", error);
+                setSlots([]);
+            } finally {
+                if (!controller.signal.aborted) setLoadingSlots(false);
+            }
         }
+        fetchSlots();
+        return () => controller.abort();
     }, [activeTab, selectedDate, doctorId]);
 
     return (
         <div className="flex h-screen bg-[#F8FAFC] font-sans">
             <OrgAdminSidebar currentPage="doctors" />
             
-            <div className="flex-1 flex flex-col overflow-y-auto min-w-0 ml-64">
+            <div className="flex-1 flex flex-col overflow-y-auto min-w-0 md:ml-64">
                 <header className="bg-white border-b px-8 py-5 flex justify-between items-center shadow-sm z-10 sticky top-0">
                     <div>
                         <div className="flex items-center gap-3">

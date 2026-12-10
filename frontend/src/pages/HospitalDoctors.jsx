@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import { useEffect, useCallback, useState, useRef } from 'react';
 import { useAuth } from "../hooks/useAuth";
 import OrgAdminSidebar from '../components/OrgAdminSidebar';
 import { organizationApi } from '../api/organizationApi';
@@ -36,7 +36,7 @@ const HospitalDoctors = () => {
 
     const orgVritanId = user?.organization_vritan_id || "demo-vritan-id";
 
-    const fetchData = async () => {
+    const fetchData = useCallback(async () => {
         if (!orgVritanId) return;
         try {
             setLoading(true);
@@ -77,11 +77,11 @@ const HospitalDoctors = () => {
         } finally {
             setLoading(false);
         }
-    };
+    }, [orgVritanId]);
 
     useEffect(() => {
-        fetchData();
-    }, [orgVritanId]);
+      fetchData();
+    }, [fetchData]);
 
     // Close dropdown on outside click
     useEffect(() => {
@@ -113,8 +113,9 @@ const HospitalDoctors = () => {
                 if (statusType === "AFFILIATED") {
                     alert(`${inviteRole.charAt(0).toUpperCase() + inviteRole.slice(1)} affiliated successfully.`);
                 } else if (statusType === "INVITED") {
-                    let alertMsg = "Invitation sent successfully. The member can register using the invitation link. Status: Pending Registration.";
-                    if (res.data?.raw_token) {
+                    const delivery = res.data?.email_sent ? "Invitation email sent." : `Invitation saved. ${res.data?.email_error || "Email delivery is unavailable."}`;
+                    let alertMsg = res.data?.accept_in_account ? `${delivery} The doctor can respond from Account.` : delivery;
+                    if (res.data?.raw_token && !res.data.accept_in_account) {
                         const inviteUrl = `${window.location.origin}/register?invite=${res.data.raw_token}`;
                         navigator.clipboard.writeText(inviteUrl);
                         alertMsg += `\n\nDirect link copied to clipboard:\n${inviteUrl}`;
@@ -152,6 +153,7 @@ const HospitalDoctors = () => {
         setTransferring(true);
         try {
             const res = await organizationApi.transferDoctor(orgVritanId, selectedDoctor.id, {
+                from_branch_id: selectedDoctor.branch_id,
                 to_branch_id: parseInt(transferBranchId),
                 department_id: transferDeptId ? parseInt(transferDeptId) : null
             });
@@ -174,7 +176,7 @@ const HospitalDoctors = () => {
         try {
             await organizationApi.removeDoctor(orgVritanId, doctorId);
             fetchData();
-        } catch (err) {
+        } catch {
             alert("Failed to remove doctor affiliation");
         }
     };
@@ -213,7 +215,7 @@ const HospitalDoctors = () => {
         <div className="flex h-screen bg-[#F8FAFC] font-sans">
             <OrgAdminSidebar currentPage="doctors" />
             
-            <div className="flex-1 flex flex-col overflow-hidden ml-64">
+            <div className="flex-1 flex flex-col overflow-hidden md:ml-64">
                 <header className="bg-white border-b border-slate-200 px-8 py-5 flex justify-between items-center z-10">
                     <div>
                         <h1 className="text-xl font-bold text-slate-900">Doctor Affiliations</h1>

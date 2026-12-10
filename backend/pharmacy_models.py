@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean
+from sqlalchemy import Boolean, CheckConstraint, Column, Date, DateTime, ForeignKey, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 import uuid
@@ -72,8 +72,12 @@ class Pharmacy(Base, AuditMixin):
     district = Column(String(100), nullable=True)
     city = Column(String(100), nullable=True)
     pincode = Column(String(20), nullable=True)
+    landmark = Column(String(255), nullable=True)
     latitude = Column(String(50), nullable=True)
     longitude = Column(String(50), nullable=True)
+    google_place_id = Column(String(128), nullable=True)
+    location_verified = Column(Boolean, default=False, nullable=False)
+    location_updated_at = Column(DateTime, nullable=True)
     store_type = Column(String(100), default="Retail") # Retail, Hospital Attached, Chain, Online
     is_24x7 = Column(Boolean, default=False)
     home_delivery = Column(Boolean, default=False)
@@ -86,4 +90,51 @@ class Pharmacy(Base, AuditMixin):
     pharmacist_license_doc_url = Column(String(255), nullable=True)
     store_image_url = Column(String(255), nullable=True)
     is_active = Column(Boolean, default=True)
+
+
+class PharmacyPrescriptionOrder(Base):
+    __tablename__ = "pharmacy_prescription_orders"
+
+    order_id = Column(Integer, ForeignKey("pharmacy_orders.id"), primary_key=True, autoincrement=False)
+    prescription_id = Column(Integer, ForeignKey("prescriptions.id"), nullable=False, unique=True)
+    pharmacy_id = Column(Integer, ForeignKey("pharmacies.id"), nullable=False, index=True)
+    verification_id = Column(Integer, ForeignKey("prescription_verifications.id"), nullable=False)
+
+
+class PharmacyInventoryBatch(Base, AuditMixin):
+    __tablename__ = "pharmacy_inventory_batches"
+    __table_args__ = (
+        UniqueConstraint("pharmacy_id", "product_key", "batch_number", name="uq_pharmacy_product_batch"),
+        CheckConstraint("quantity_on_hand >= 0 AND quantity_on_hand <= received_quantity", name="ck_pharmacy_batch_quantity"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    pharmacy_id = Column(Integer, ForeignKey("pharmacies.id"), nullable=False)
+    product_key = Column(String(64), nullable=False)
+    medicine_name = Column(String(255), nullable=False)
+    strength = Column(String(100), nullable=False)
+    batch_number = Column(String(80), nullable=False)
+    expires_on = Column(Date, nullable=False)
+    received_quantity = Column(Integer, nullable=False)
+    quantity_on_hand = Column(Integer, nullable=False)
+
+
+class PharmacyDispenseReceipt(Base):
+    __tablename__ = "pharmacy_dispense_receipts"
+    __table_args__ = (UniqueConstraint("order_id", "request_id", name="uq_pharmacy_dispense_request"),)
+
+    id = Column(Integer, primary_key=True)
+    order_id = Column(Integer, ForeignKey("pharmacy_prescription_orders.order_id"), nullable=False)
+    request_id = Column(String(36), nullable=False)
+    actor_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    quantities = Column(JSON, nullable=False)
+    batch_allocations = Column(JSON, nullable=False)
+    order_status = Column(String(50), nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+
+# These tables are provisioned through the reviewed migration, never at application startup.
+PHARMACY_FULFILLMENT_TABLES = frozenset({
+    PharmacyPrescriptionOrder.__tablename__, PharmacyInventoryBatch.__tablename__, PharmacyDispenseReceipt.__tablename__,
+})
 

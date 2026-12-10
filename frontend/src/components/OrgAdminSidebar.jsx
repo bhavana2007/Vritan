@@ -1,11 +1,15 @@
-import { useLocation, useNavigate } from "react-router-dom";
+import { useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
+import { hospitalHomeRoute } from "../homeRoute";
 import NotificationBell from "./NotificationBell";
 
 function OrgAdminSidebar({ currentPage }) {
   const navigate = useNavigate();
   const { user, logout } = useAuth();
   const location = useLocation();
+  const [expanded, setExpanded] = useState(false);
+  const branchWorkspace = user?.role === "branch_admin";
 
   const handleLogout = () => {
     logout();
@@ -13,13 +17,13 @@ function OrgAdminSidebar({ currentPage }) {
   };
 
   const menuItems = [
-    { id: "dashboard", label: "Dashboard", path: "/org-admin/dashboard", icon: "🏢" },
+    { id: "dashboard", label: "Dashboard", path: hospitalHomeRoute, icon: "🏢", branch: true },
     { id: "doctors", label: "Doctors", path: "/org-admin/doctors", icon: "🩺" },
     { id: "departments", label: "Departments", path: "/org-admin/departments", icon: "📂" },
-    { id: "branches", label: "Branches", path: "/org-admin/branches", icon: "📍" },
-    { id: "appointments", label: "Appointments", path: "/org-admin/appointments", icon: "📅" },
-    { id: "patients", label: "Patients", path: "/org-admin/patients", icon: "👤" },
-    { id: "laboratories", label: "Laboratories", path: "/org-admin/laboratories", icon: "🧪" },
+    { id: "branches", label: "Branches", path: "/org-admin/branches", icon: "📍", branch: true },
+    { id: "appointments", label: "Appointments", path: "/org-admin/appointments", icon: "📅", branch: true },
+    { id: "patients", label: "Patients", path: "/org-admin/patients", icon: "👤", branch: true },
+    { id: "laboratories", label: "Laboratories", path: "/org-admin/laboratories", icon: "🧪", branch: true },
     { id: "pharmacy", label: "Pharmacy", path: "/org-admin/pharmacy", icon: "💊" },
     { id: "medical-records", label: "Medical Records", path: "/org-admin/medical-records", icon: "📜" },
     { id: "analytics", label: "Analytics", path: "/org-admin/analytics", icon: "📊" },
@@ -27,7 +31,12 @@ function OrgAdminSidebar({ currentPage }) {
   ];
 
   return (
-    <aside className="w-64 bg-white border-r border-slate-200 flex flex-col h-screen fixed left-0 top-0 z-50 text-slate-700">
+    <>
+    <button type="button" aria-expanded={expanded} aria-controls="hospital-navigation" onClick={() => setExpanded(!expanded)}
+      className="fixed bottom-4 right-4 z-[60] rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white shadow md:hidden">
+      {expanded ? "Close menu" : "Hospital menu"}
+    </button>
+    <aside id="hospital-navigation" className={`${expanded ? "flex" : "hidden"} md:flex w-64 bg-white border-r border-slate-200 flex-col h-screen fixed left-0 top-0 z-50 text-slate-700`}>
       <div className="p-6 border-b border-slate-200">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
@@ -36,7 +45,7 @@ function OrgAdminSidebar({ currentPage }) {
               <p className="text-xs font-semibold uppercase tracking-wider text-blue-700">
                 Vritan
               </p>
-              <p className="text-sm font-bold text-slate-900">Hospital Admin</p>
+              <p className="text-sm font-bold text-slate-900">Hospital Portal</p>
             </div>
           </div>
           <div className="text-slate-700">
@@ -46,24 +55,24 @@ function OrgAdminSidebar({ currentPage }) {
       </div>
 
       <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
-        <p className="px-4 text-[10px] font-black uppercase tracking-widest text-slate-500 mb-2 mt-4">Command Center</p>
-        {menuItems.map((item) => {
+        {menuItems.filter((item) => !branchWorkspace || item.branch).map((item) => {
           const isActive = currentPage === item.id || location.pathname === item.path;
           return (
             <button
               key={item.id}
-              onClick={() => navigate(item.path)}
+              onClick={() => { setExpanded(false); navigate(item.path); }}
               className={`w-full text-left px-4 py-3 rounded-xl transition-all duration-200 flex items-center gap-3 ${
                 isActive
                   ? "bg-blue-50 text-blue-800 font-semibold border border-blue-200"
                   : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
               }`}
             >
-              <span className="text-lg opacity-80">{item.icon}</span>
+              <span aria-hidden="true" className="text-lg opacity-80">{item.icon}</span>
               <span>{item.label}</span>
             </button>
           );
         })}
+        <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">Account and workspaces</Link>
       </nav>
 
       <div className="p-4 border-t border-slate-200 bg-slate-50/70">
@@ -73,7 +82,7 @@ function OrgAdminSidebar({ currentPage }) {
           </div>
           <div className="flex-1 overflow-hidden">
             <p className="text-sm font-bold text-slate-900 truncate">{user?.name || "Administrator"}</p>
-            <p className="text-xs text-slate-500 truncate">Org Admin</p>
+            <p className="text-xs text-slate-500 truncate">{branchWorkspace ? user.branch_name || "Branch administrator" : "Organization administration"}</p>
           </div>
         </div>
         
@@ -85,6 +94,7 @@ function OrgAdminSidebar({ currentPage }) {
         </button>
       </div>
     </aside>
+    </>
   );
 }
 

@@ -13,6 +13,11 @@ export const organizationApi = {
     updateBranch: async (orgIdOrVritanId: string, branchId: number, payload: any) => {
         return apiClient.put(`/api/v1/organizations/${orgIdOrVritanId}/branches/${branchId}`, payload);
     },
+    updateBranchLocation: async (orgIdOrVritanId: string, branchId: number, payload: any) => {
+        return apiClient.put(`/api/v1/organizations/${orgIdOrVritanId}/branches/${branchId}/location`, payload);
+    },
+    resendBranchCreationOtp: (orgIdOrVritanId: string, branchId: number) =>
+        apiClient.post(`/api/v1/organizations/${orgIdOrVritanId}/branches/${branchId}/resend-creation-otp`, {}),
     verifyBranchCreationOtp: async (orgIdOrVritanId: string, branchId: number, payload: any) => {
         return apiClient.post(`/api/v1/organizations/${orgIdOrVritanId}/branches/${branchId}/verify-creation-otp`, payload);
     },

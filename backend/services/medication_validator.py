@@ -292,6 +292,30 @@ class MedicationValidator:
             "formulation_metadata": found_descriptors,
         }
 
+    # Clinical formulation qualifiers that MUST remain part of the displayed medicine name
+    # (never collapse "Liposomal Amphotericin B" and "Conventional Amphotericin B" into one entry)
+    CLINICAL_FORMULATION_DESCRIPTORS = {
+        "liposomal", "conventional", "lipid", "complex", "deoxycholate",
+        "colloidal", "dispersion", "sr", "xr", "er", "cr", "mr", "ec", "dr", "la",
+    }
+
+    @staticmethod
+    def _preserve_clinical_qualifiers(original_name: str, corrected_base: str) -> str:
+        """Re-attach clinical formulation modifiers (e.g. Liposomal, Conventional, SR) onto corrected base name."""
+        words = [w.strip(".,()[]{}") for w in original_name.split()]
+        leading = []
+        trailing = []
+        for w in words:
+            wl = w.lower()
+            if wl in {"liposomal", "conventional", "lipid", "deoxycholate"}:
+                if wl not in corrected_base.lower() and w.title() not in leading:
+                    leading.append(w.title())
+            elif wl in {"sr", "xr", "er", "cr", "mr", "ec", "dr", "la"}:
+                if wl not in corrected_base.lower().split() and w.upper() not in trailing:
+                    trailing.append(w.upper())
+        parts = [*leading, corrected_base, *trailing]
+        return " ".join(p for p in parts if p).strip()
+
     @staticmethod
     def validate_medicines(
         medicines: List[Dict[str, str]],
@@ -299,21 +323,15 @@ class MedicationValidator:
     ) -> Tuple[List[Dict[str, str]], List[Dict[str, str]], List[Dict[str, str]], float]:
         """
         Validate medicines from OCR/Gemini extraction.
-        Checks for unknown medicines, incomplete dosages, drug interactions, and allergy conflicts.
-
-        Returns:
-            verified_medicines: list of verified medicine dicts
-            unverified_medicines: list of unverified medicine dicts (retained with original data)
-            suspicious_medicines: list of medicine dicts with allergy/interaction alerts/conflicts
-            overall_confidence: average confidence score across verified + unverified medicines
+        Preserves formulation qualifiers, never invents missing strength/route from master defaults,
+        and deduplicates only when both base drug AND formulation/group match.
         """
-        verified_medicines: list[dict[str, str]] = []
-        unverified_medicines: list[dict[str, str]] = []
-        suspicious_medicines: list[dict[str, str]] = []
+        verified_medicines: list[dict] = []
+        unverified_medicines: list[dict] = []
+        suspicious_medicines: list[dict] = []
         confidence_scores: list[float] = []
         allergies = allergies or []
-        
-        # Simple simulated interaction map for common drugs
+
         INTERACTIONS = {
             "aspirin": ["ibuprofen", "warfarin", "naproxen"],
             "warfarin": ["aspirin", "ibuprofen", "naproxen"],
@@ -328,64 +346,71 @@ class MedicationValidator:
                 continue
 
             match = MedicationValidator.find_best_match(name)
+            # Only combine OCR/DB match confidence conservatively; never invent fields
             med_copy["confidence"] = match["confidence"]
             med_copy["validation_reason"] = match["reason"]
             med_copy["match_type"] = match["match_type"]
             med_copy["formulation_metadata"] = match.get("formulation_metadata", [])
 
-            corrected = match["corrected_name"] or name
-            
+            corrected_base = match["corrected_name"] or name
+            preserved_name = MedicationValidator._preserve_clinical_qualifiers(name, corrected_base)
+
             # Check allergy conflict
             allergy_conflict = False
             for allergy in allergies:
-                if allergy.lower() in corrected.lower():
+                if allergy.lower() in preserved_name.lower():
                     med_copy["validation_reason"] = f"Allergy conflict detected: {allergy}"
                     suspicious_medicines.append(med_copy)
                     allergy_conflict = True
                     break
-                    
+
             if allergy_conflict:
                 continue
 
             if match["is_valid"]:
-                med_copy["name"] = corrected
+                med_copy["name"] = preserved_name
                 medicine = match.get("medicine")
                 if medicine:
                     med_copy["generic_name"] = medicine.generic_name or ""
                     med_copy["brand_name"] = medicine.brand_name or ""
-                    med_copy["route"] = medicine.route or medicine.default_route or ""
-                    if not med_copy.get("dosage"):
-                        med_copy["dosage"] = medicine.strength or medicine.default_strength or ""
+                    # IMPORTANT: Never overwrite or fabricate missing route/strength/dosage from MedicineMaster defaults!
+                    # Preserve extracted values; if absent, leave absent so uncertainty is preserved.
                 verified_medicines.append(med_copy)
                 confidence_scores.append(float(match["confidence"]))
             elif match["reason"] == "ocr_garbage":
-                # Only discard if it's actual ocr garbage
+                # Reject obvious OCR garbage fragments
                 continue
             else:
-                # Retain low fuzzy-match score / unmatched medicines as unverified
                 med_copy["unverified"] = True
+                med_copy["requires_manual_review"] = True
                 unverified_medicines.append(med_copy)
                 confidence_scores.append(float(match["confidence"]))
 
-        unique_verified: dict[str, dict[str, str]] = {}
+        def _dedup_key(med: dict) -> tuple[str, str, str]:
+            return (
+                MedicationValidator._normalize(str(med.get("name", ""))).lower(),
+                MedicationValidator._normalize(str(med.get("formulation", ""))).lower(),
+                MedicationValidator._normalize(str(med.get("treatment_group_id", ""))).lower(),
+            )
+
+        unique_verified: dict[tuple[str, str, str], dict] = {}
         for med in verified_medicines:
-            key = MedicationValidator._normalize(str(med.get("name", ""))).lower()
-            if key and key not in unique_verified:
+            key = _dedup_key(med)
+            if key[0] and key not in unique_verified:
                 unique_verified[key] = med
 
-        unique_unverified: dict[str, dict[str, str]] = {}
+        unique_unverified: dict[tuple[str, str, str], dict] = {}
         for med in unverified_medicines:
-            key = MedicationValidator._normalize(str(med.get("name", ""))).lower()
-            if key and key not in unique_verified and key not in unique_unverified:
+            key = _dedup_key(med)
+            if key[0] and key not in unique_verified and key not in unique_unverified:
                 unique_unverified[key] = med
 
-        # Check drug interactions among valid medicines
         all_meds = list(unique_verified.values()) + list(unique_unverified.values())
         med_names_lower = [m["name"].lower() for m in all_meds]
         for med in all_meds:
-            key = MedicationValidator._normalize(str(med.get("name", ""))).lower()
+            key_name = MedicationValidator._normalize(str(med.get("name", ""))).lower()
             for drug_class, conflicts in INTERACTIONS.items():
-                if drug_class in key:
+                if drug_class in key_name:
                     for conflict in conflicts:
                         if any(conflict in v for v in med_names_lower):
                             med["validation_reason"] = f"Drug interaction alert: {conflict}"

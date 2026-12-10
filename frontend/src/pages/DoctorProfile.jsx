@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
 
 import { API_BASE, parseFastApiDetail } from "../api";
 import { useAuth } from "../hooks/useAuth";
 import DoctorSidebar from "../components/DoctorSidebar";
 import ProfileImageUpload from "../components/ProfileImageUpload";
+import LocationActions from "../components/LocationActions";
+import { locationsApi } from "../api/locations";
 
 function DoctorProfile() {
   const { token, user } = useAuth();
-  const navigate = useNavigate();
   const [doctorProfile, setDoctorProfile] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -16,6 +16,14 @@ function DoctorProfile() {
   const [signatureFile, setSignatureFile] = useState(null);
   const [uploadingSignature, setUploadingSignature] = useState(false);
   const [signatureMessage, setSignatureMessage] = useState("");
+  const [clinicData, setClinicData] = useState(null);
+  const [clinicForm, setClinicForm] = useState({
+    clinic_name: "", clinic_address: "", clinic_city: "", clinic_district: "",
+    clinic_state: "", clinic_pin_code: "", clinic_landmark: "",
+    clinic_latitude: "", clinic_longitude: "", clinic_google_place_id: "",
+  });
+  const [savingClinic, setSavingClinic] = useState(false);
+  const [clinicFeedback, setClinicFeedback] = useState("");
 
   useEffect(() => {
     async function fetchProfile() {
@@ -33,6 +41,25 @@ function DoctorProfile() {
           throw new Error(parseFastApiDetail(data));
         }
         setDoctorProfile(data);
+        try {
+          const locRes = await locationsApi.getDoctorClinicLocation();
+          setClinicData(locRes);
+          const cl = locRes?.clinic_location || {};
+          setClinicForm({
+            clinic_name: cl.location_name || data.clinic_name || "",
+            clinic_address: cl.address || data.clinic_address || "",
+            clinic_city: cl.city || data.clinic_city || "",
+            clinic_district: cl.district || data.clinic_district || "",
+            clinic_state: cl.state || data.clinic_state || "",
+            clinic_pin_code: cl.pincode || data.clinic_pin_code || "",
+            clinic_landmark: cl.landmark || "",
+            clinic_latitude: cl.latitude ?? "",
+            clinic_longitude: cl.longitude ?? "",
+            clinic_google_place_id: cl.google_place_id || "",
+          });
+        } catch {
+          // Clinic location may not be initialized yet.
+        }
       } catch (err) {
         setError(err instanceof Error ? err.message : "Could not load profile");
       } finally {
@@ -41,15 +68,28 @@ function DoctorProfile() {
     }
 
     fetchProfile();
-    fetchProfile();
   }, [token]);
 
-  const handleImageUploaded = async (imageUrl) => {
-    // Update local user object so the sidebar/header updates instantly
-    const updatedUser = { ...user, profile_image_url: imageUrl };
-    const { login } = await import("../hooks/useAuth").then(m => m.useAuth()); // We need login function from context, but wait, useAuth was already called, let's grab login from top
-    // Since we didn't destructure login at the top, we'll just fetch Profile again and the component will update.
-    // Let's add login to useAuth destructing at the top of the component.
+  const signatureReference = doctorProfile?.signature_image_url;
+  const [signaturePreview, setSignaturePreview] = useState(null);
+
+  useEffect(() => {
+    if (!token || !signatureReference) return;
+    let active = true;
+    let url;
+    fetch(API_BASE + "/profile/doctor/signature", { headers: { Authorization: "Bearer " + token } })
+      .then((response) => response.ok ? response.blob() : null)
+      .then((blob) => {
+        if (active && blob) {
+          url = URL.createObjectURL(blob);
+          setSignaturePreview({ reference: signatureReference, url });
+        }
+      })
+      .catch(() => {});
+    return () => { active = false; if (url) URL.revokeObjectURL(url); };
+  }, [token, signatureReference]);
+
+  const handleImageUploaded = async () => {
     const response = await fetch(`${API_BASE}/doctor/me`, {
         headers: { Authorization: `Bearer ${token}` },
     });
@@ -248,7 +288,7 @@ function DoctorProfile() {
                     <p className="text-sm text-slate-600 mb-3">Current Signature:</p>
                     <div className="border border-slate-200 rounded-xl p-6 bg-slate-50">
                       <img
-                        src={`${API_BASE}${doctorProfile.signature_image_url}`}
+                        src={signaturePreview?.reference === signatureReference ? signaturePreview?.url : undefined}
                         alt="Doctor Signature"
                         className="max-h-24 mx-auto"
                       />
@@ -266,6 +306,161 @@ function DoctorProfile() {
                 >
                   {doctorProfile.signature_image_url ? "Replace Signature" : "Upload Signature"}
                 </button>
+              </div>
+
+              {/* Consultation Clinic Location & Hospital Affiliations */}
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 space-y-5">
+                <div>
+                  <h2 className="text-xl font-semibold text-slate-900">Consultation Locations</h2>
+                  <p className="text-sm text-slate-500 mt-1">
+                    Professional clinic and hospital consultation locations only. Never enter a private residential address.
+                  </p>
+                </div>
+
+                {Array.isArray(clinicData?.hospital_affiliations) && clinicData.hospital_affiliations.length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="text-sm font-bold text-slate-700 uppercase tracking-wider">Hospital Affiliations (Managed by Hospital Admin)</h3>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {clinicData.hospital_affiliations.map((aff, idx) => (
+                        <div key={`${aff.branch_id}-${idx}`} className="space-y-1">
+                          <p className="text-xs font-semibold text-slate-700">
+                            {aff.organization_name} — {aff.branch_name} {aff.department_name ? `(${aff.department_name})` : ""}
+                          </p>
+                          <LocationActions location={aff.location} title={aff.branch_name} compact />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setSavingClinic(true);
+                    setClinicFeedback("");
+                    try {
+                      const res = await locationsApi.updateDoctorClinicLocation({
+                        ...clinicForm,
+                        clinic_location_verified: Boolean(clinicForm.clinic_latitude && clinicForm.clinic_longitude && clinicForm.clinic_address),
+                      });
+                      setClinicData((prev) => ({ ...(prev || {}), clinic_location: res.clinic_location }));
+                      const affected = res.affected_appointments || 0;
+                      setClinicFeedback(
+                        affected > 0
+                          ? `Clinic location updated. ${affected} patient appointment(s) were notified to confirm the updated address.`
+                          : "Consultation clinic location saved."
+                      );
+                    } catch (err) {
+                      setClinicFeedback(err?.message || "Failed to save consultation clinic location.");
+                    } finally {
+                      setSavingClinic(false);
+                    }
+                  }}
+                  className="space-y-4 border-t border-slate-100 pt-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-800">Independent / Private Clinic Address</h3>
+                    {clinicData?.clinic_location?.location_verification_status && (
+                      <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                        clinicData.clinic_location.location_verified ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"
+                      }`}>
+                        {clinicData.clinic_location.location_verification_status}
+                      </span>
+                    )}
+                  </div>
+                  {clinicFeedback && (
+                    <div className={`p-3 rounded-xl text-xs border ${
+                      clinicFeedback.toLowerCase().includes("failed")
+                        ? "bg-red-50 text-red-700 border-red-200"
+                        : "bg-emerald-50 text-emerald-800 border-emerald-200"
+                    }`}>
+                      {clinicFeedback}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-sm">
+                    <input
+                      type="text"
+                      value={clinicForm.clinic_name}
+                      onChange={(e) => setClinicForm({ ...clinicForm, clinic_name: e.target.value })}
+                      placeholder="Clinic Name (e.g. City Care Clinic)"
+                      className="px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={clinicForm.clinic_landmark}
+                      onChange={(e) => setClinicForm({ ...clinicForm, clinic_landmark: e.target.value })}
+                      placeholder="Landmark (e.g. Opposite Metro Pillar 12)"
+                      className="px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={clinicForm.clinic_address}
+                      onChange={(e) => setClinicForm({ ...clinicForm, clinic_address: e.target.value })}
+                      placeholder="Complete Clinic Address"
+                      className="md:col-span-2 px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={clinicForm.clinic_city}
+                      onChange={(e) => setClinicForm({ ...clinicForm, clinic_city: e.target.value })}
+                      placeholder="City"
+                      className="px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={clinicForm.clinic_district}
+                      onChange={(e) => setClinicForm({ ...clinicForm, clinic_district: e.target.value })}
+                      placeholder="District"
+                      className="px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={clinicForm.clinic_state}
+                      onChange={(e) => setClinicForm({ ...clinicForm, clinic_state: e.target.value })}
+                      placeholder="State"
+                      className="px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={clinicForm.clinic_pin_code}
+                      onChange={(e) => setClinicForm({ ...clinicForm, clinic_pin_code: e.target.value })}
+                      placeholder="6-digit Pincode"
+                      className="px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={clinicForm.clinic_latitude}
+                      onChange={(e) => setClinicForm({ ...clinicForm, clinic_latitude: e.target.value })}
+                      placeholder="Latitude (e.g. 17.4483)"
+                      className="px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={clinicForm.clinic_longitude}
+                      onChange={(e) => setClinicForm({ ...clinicForm, clinic_longitude: e.target.value })}
+                      placeholder="Longitude (e.g. 78.3915)"
+                      className="px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                    <input
+                      type="text"
+                      value={clinicForm.clinic_google_place_id}
+                      onChange={(e) => setClinicForm({ ...clinicForm, clinic_google_place_id: e.target.value })}
+                      placeholder="Optional Google Place ID"
+                      className="md:col-span-2 px-3 py-2 border border-slate-300 rounded-lg"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={savingClinic}
+                    className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50 text-sm font-semibold"
+                  >
+                    {savingClinic ? "Saving Location..." : "Save Consultation Location"}
+                  </button>
+                </form>
+
+                {clinicData?.clinic_location && (
+                  <LocationActions location={clinicData.clinic_location} title={clinicForm.clinic_name || "Clinic Preview"} compact />
+                )}
               </div>
 
               {/* Public Information Notice */}

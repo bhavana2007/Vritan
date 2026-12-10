@@ -71,8 +71,17 @@ class Branch(Base, AuditMixin):
     
     name = Column(String(255), nullable=False)
     address = Column(Text, nullable=True)
+    city = Column(String(100), nullable=True)
+    district = Column(String(100), nullable=True)
+    state = Column(String(100), nullable=True)
+    pincode = Column(String(20), nullable=True)
+    landmark = Column(String(255), nullable=True)
     latitude = Column(String(50), nullable=True)
     longitude = Column(String(50), nullable=True)
+    google_place_id = Column(String(128), nullable=True)
+    location_verified = Column(Boolean, default=False, nullable=False)
+    location_verification_status = Column(String(50), default="UNVERIFIED", nullable=False)
+    location_updated_at = Column(DateTime, nullable=True)
     phone = Column(String(50), nullable=True)
     email = Column(String(255), nullable=True)
     contact_phone = Column(String(50), nullable=True) # Legacy compatibility
@@ -203,11 +212,16 @@ class BranchDoctorAffiliation(Base, AuditMixin):
     branch_id = Column(Integer, ForeignKey('branches.id'), nullable=False)
     doctor_id = Column(Integer, ForeignKey('users.id'), nullable=False) # user_id maps to doctors.user_id
     department_id = Column(Integer, ForeignKey('departments.id'), nullable=True)
-    employment_type = Column(String(50), default="EMPLOYED") # 'EMPLOYED', 'VISITING'
-    status = Column(String(50), default="ACTIVE") # 'ACTIVE', 'INACTIVE'
+    designation = Column(String(100), nullable=True)
+    employment_type = Column(String(50), default="EMPLOYED") # 'EMPLOYED', 'VISITING', 'CONTRACT'
+    status = Column(String(50), default="ACTIVE") # 'ACTIVE', 'PENDING_VERIFICATION', 'ENDED', 'INACTIVE'
+    ended_at = Column(DateTime, nullable=True)
+    ended_by_id = Column(Integer, ForeignKey('users.id'), nullable=True)
+    end_reason = Column(Text, nullable=True)
     
     branch = relationship('Branch')
     department = relationship('Department')
+    ended_by = relationship('User', foreign_keys=[ended_by_id])
 
 class HospitalDocument(Base, AuditMixin):
     __tablename__ = 'hospital_documents'
@@ -271,12 +285,17 @@ class OrganizationInvitation(Base, AuditMixin):
     branch_id = Column(Integer, ForeignKey('branches.id'), nullable=False)
     department_id = Column(Integer, ForeignKey('departments.id'), nullable=True)
     designation = Column(String(100), nullable=True)
+    employment_type = Column(Enum(EmploymentType), default=EmploymentType.EMPLOYED, nullable=False)
+    message = Column(Text, nullable=True)
     email = Column(String(255), nullable=False, index=True)
+    invited_user_id = Column(Integer, ForeignKey('users.id'), nullable=True, index=True)
     role = Column(Enum(StaffRole), nullable=False)
     invite_token_hash = Column(String(64), nullable=False, unique=True, index=True) # SHA-256 hash
     status = Column(Enum(InvitationStatus), default=InvitationStatus.PENDING, nullable=False, index=True)
     expires_at = Column(DateTime, nullable=False)
     accepted_at = Column(DateTime, nullable=True)
+    declined_at = Column(DateTime, nullable=True)
+    cancelled_at = Column(DateTime, nullable=True)
     invited_by_id = Column(Integer, ForeignKey('users.id'), nullable=False)
     accepted_by_id = Column(Integer, ForeignKey('users.id'), nullable=True)
     custom_permissions = Column(JSON, nullable=True)
@@ -285,6 +304,7 @@ class OrganizationInvitation(Base, AuditMixin):
     organization = relationship('Organization', back_populates='invitations')
     branch = relationship('Branch')
     department = relationship('Department')
+    invited_user = relationship('User', foreign_keys=[invited_user_id])
     invited_by = relationship('User', foreign_keys=[invited_by_id])
     accepted_by = relationship('User', foreign_keys=[accepted_by_id])
 

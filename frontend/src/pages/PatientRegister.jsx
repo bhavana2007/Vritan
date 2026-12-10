@@ -1,8 +1,8 @@
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { useState, useEffect, useRef, useCallback } from "react";
-import { RecaptchaVerifier, signInWithPhoneNumber } from "firebase/auth";
-import { auth } from "../firebase";
-import { apiClient } from "../api/client";
+import { useAuth } from "../hooks/useAuth";
+import { homeRouteForRole } from "../homeRoute";
+import { pendingPatientRegistration, phoneAuthError, rememberPatientRegistration, requestPatientCode } from "../services/patientPhoneAuth";
 
 function digits(v) {
   return String(v || "").replace(/\D/g, "");
@@ -54,12 +54,13 @@ function ProgressBar({ current, steps }) {
 function PatientRegister() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { loginPatientWithOtp, registerPatient } = useAuth();
   const [step, setStep] = useState(1);
   const STEPS = ["Identity", "Region", "Consent"];
 
   // Pre-filled mobile/firebase details from auto-detect login page state
   const presetMobile = location.state?.mobile || "";
-  const presetToken = location.state?.firebaseIdToken || "";
+  const presetToken = pendingPatientRegistration(presetMobile);
 
   /* Step 1 – Identity */
   const [fullName, setFullName] = useState("");
@@ -102,30 +103,15 @@ function PatientRegister() {
   const [errorMessage, setErrorMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const otpRef = useRef(null);
+  const captchaRef = useRef(null);
+  const verifiedToken = useRef(null);
+  const [codeNotice, setCodeNotice] = useState("");
 
   useEffect(() => {
     if (countdown <= 0) return;
     const t = setTimeout(() => setCountdown((c) => c - 1), 1000);
     return () => clearTimeout(t);
   }, [countdown]);
-
-  useEffect(() => {
-    if (!window.recaptchaVerifier && !presetToken) {
-      try {
-        window.recaptchaVerifier = new RecaptchaVerifier(auth, "recaptcha-container", {
-          size: "invisible",
-        });
-      } catch (e) {
-        console.warn("reCAPTCHA init:", e);
-      }
-    }
-    return () => {
-      if (window.recaptchaVerifier) {
-        try { window.recaptchaVerifier.clear(); } catch (_) {}
-        window.recaptchaVerifier = null;
-      }
-    };
-  }, [presetToken]);
 
   const lookupPin = useCallback(async (pin) => {
     if (pin.length !== 6) return;
@@ -159,51 +145,65 @@ function PatientRegister() {
     setCity(po.Name || "");
   }
 
-  const handleSendOtp = async () => {
-    const d = digits(mobile);
+  const handleSendOtp = async (number) => {
+    const d = digits(number);
     if (d.length < 10 || d.length > 15) {
       setErrorMessage("Enter a valid 10-15 digit mobile number.");
       return;
     }
-    const phone = d.length === 10 ? `+91${d}` : `+${d}`;
+
     setErrorMessage("");
+    setMobile(digits(number));
     setSending(true);
+    setCodeNotice("");
+    setConfirmationResult(null);
+    setOtpSent(false);
+    verifiedToken.current = null;
     try {
-      if (!window.recaptchaVerifier) {
-        window.recaptchaVerifier = new RecaptchaVerifier(auth, "recaptcha-container", { size: "invisible" });
-      }
-      const confirmation = await signInWithPhoneNumber(auth, phone, window.recaptchaVerifier);
+      const confirmation = await requestPatientCode(d, captchaRef.current);
       setConfirmationResult(confirmation);
       setOtpSent(true);
       setOtpCode("");
       setCountdown(60);
+      setCodeNotice(confirmation.notice);
       setTimeout(() => otpRef.current?.focus(), 120);
     } catch (err) {
-      console.error("Firebase OTP error:", err);
-      setErrorMessage(err?.message || "Could not send OTP. Try again.");
-      try { window.recaptchaVerifier?.clear(); } catch (_) {}
-      window.recaptchaVerifier = null;
+      setErrorMessage(phoneAuthError(err, "Could not request a verification code."));
     } finally {
       setSending(false);
     }
   };
 
-  const handleVerifyOtp = async () => {
-    const code = digits(otpCode);
-    if (code.length !== 6) {
-      setErrorMessage("Enter the 6-digit OTP.");
+  const handleVerifyOtp = async (submittedOtp) => {
+    const code = digits(submittedOtp);
+    if (!confirmationResult || sending) return;
+    if (!verifiedToken.current && code.length !== 6) {
+      setErrorMessage("Enter the 6-digit verification code.");
       return;
     }
     setErrorMessage("");
+    setCodeNotice("");
     setSending(true);
     try {
-      const result = await confirmationResult.confirm(code);
-      const token = await result.user.getIdToken();
-      setFirebaseIdToken(token);
-      setOtpVerified(true);
+      verifiedToken.current ??= await confirmationResult.confirm(code);
+      try {
+        const user = await loginPatientWithOtp(digits(mobile), verifiedToken.current);
+        navigate(homeRouteForRole(user.role), { replace: true });
+      } catch (authErr) {
+        if (authErr.needsRegistration) {
+          setFirebaseIdToken(verifiedToken.current);
+          setOtpVerified(true);
+        } else {
+          if (authErr.status === 401 || authErr.status === 409) {
+            verifiedToken.current = null;
+            setConfirmationResult(null);
+            setOtpSent(false);
+          }
+          throw authErr;
+        }
+      }
     } catch (err) {
-      console.error("OTP verify error:", err);
-      setErrorMessage(err?.message || "Invalid OTP. Please try again.");
+      setErrorMessage(phoneAuthError(err, "Phone verification could not be completed."));
     } finally {
       setSending(false);
     }
@@ -275,14 +275,23 @@ function PatientRegister() {
         consent_research: consentResearch,
         consent_marketing: consentMarketing
       };
-      await apiClient.post("/register", payload);
-      navigate("/sign-in", { state: { registrationSuccess: true, mobile: digits(mobile) } });
+      const user = await registerPatient(payload);
+      rememberPatientRegistration();
+      navigate(homeRouteForRole(user.role), { replace: true });
     } catch (err) {
-      console.error("Registration error:", err);
-      if (err?.status === 409) {
+      if (err?.status === 401 || (err?.status === 409 && /verification/i.test(err?.data?.detail || ""))) {
+        rememberPatientRegistration();
+        verifiedToken.current = null;
+        setFirebaseIdToken("");
+        setConfirmationResult(null);
+        setOtpSent(false);
+        setOtpVerified(false);
+        setStep(1);
+        setErrorMessage("Phone verification is no longer valid. Request a new code to continue.");
+      } else if (err?.status === 409) {
         setErrorMessage("Account already exists. Please sign in.");
       } else {
-        setErrorMessage(err?.data?.detail || err?.message || "Registration failed. Please check your inputs.");
+        setErrorMessage(phoneAuthError(err, "Registration failed. Please check your inputs."));
       }
     } finally {
       setSubmitting(false);
@@ -328,14 +337,28 @@ function PatientRegister() {
             </div>
           )}
 
+          <form method="post" onSubmit={(event) => {
+            event.preventDefault();
+            const fields = new FormData(event.currentTarget);
+            const action = event.nativeEvent.submitter?.value;
+            if (action === "send-code") {
+              if (!sending && (!otpSent || countdown <= 0)) void handleSendOtp(fields.get("mobile"));
+            } else if (action === "verify-code") {
+              void handleVerifyOtp(fields.get("otp"));
+            } else if (step < 3) {
+              goNext();
+            } else {
+              void handleSubmit();
+            }
+          }}>
           {/* Identity */}
           {step === 1 && (
             <div className="space-y-4">
               <div>
-                <label className={labelCls}>
+                <label className={labelCls} htmlFor="patient-fullName">
                   Full Name <span className="text-red-500">*</span>
                 </label>
-                <input
+                <input id="patient-fullName" name="fullName" autoComplete="name"
                   type="text"
                   placeholder="Enter your full legal name"
                   value={fullName}
@@ -346,10 +369,10 @@ function PatientRegister() {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className={labelCls}>
+                  <label className={labelCls} htmlFor="patient-dob">
                     Date of Birth <span className="text-red-500">*</span>
                   </label>
-                  <input
+                  <input id="patient-dob" name="dob" autoComplete="bday"
                     type="date"
                     value={dob}
                     onChange={(e) => setDob(e.target.value)}
@@ -358,10 +381,10 @@ function PatientRegister() {
                   />
                 </div>
                 <div>
-                  <label className={labelCls}>
+                  <label className={labelCls} htmlFor="patient-gender">
                     Gender <span className="text-red-500">*</span>
                   </label>
-                  <select value={gender} onChange={(e) => setGender(e.target.value)} className={selectCls}>
+                  <select id="patient-gender" name="gender" autoComplete="sex" value={gender} onChange={(e) => setGender(e.target.value)} className={selectCls}>
                     <option value="">Select gender</option>
                     <option value="Male">Male</option>
                     <option value="Female">Female</option>
@@ -372,31 +395,32 @@ function PatientRegister() {
               </div>
 
               <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
-                <label className={labelCls}>
+                <label className={labelCls} htmlFor="patient-registration-mobile">
                   Mobile Number <span className="text-red-500">*</span>
                 </label>
                 <div className="flex gap-2">
                   <input
+                    id="patient-registration-mobile" name="mobile" autoComplete="tel" required
                     type="tel"
                     inputMode="numeric"
                     placeholder="10-digit mobile number"
                     value={mobile}
                     onChange={(e) => {
                       setMobile(e.target.value);
-                      if (otpVerified) {
-                        setOtpVerified(false);
-                        setOtpSent(false);
-                        setFirebaseIdToken("");
-                      }
+                      setOtpSent(false);
+                      setConfirmationResult(null);
+                      setCodeNotice("");
+                      verifiedToken.current = null;
                     }}
-                    disabled={otpVerified || !!presetToken}
+                    disabled={otpVerified || sending}
                     className={inputCls + " flex-1"}
                   />
                   {!otpVerified && (
                     <button
-                      type="button"
+                      type={otpSent ? "button" : "submit"}
                       disabled={sending || (otpSent && countdown > 0)}
-                      onClick={handleSendOtp}
+                      value="send-code" formNoValidate
+                      onClick={otpSent ? (event) => handleSendOtp(new FormData(event.currentTarget.form).get("mobile")) : undefined}
                       className="px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl whitespace-nowrap disabled:opacity-50 transition-colors"
                     >
                       {sending ? "Sending..." : otpSent && countdown > 0 ? `Resend (${countdown}s)` : "Send OTP"}
@@ -409,9 +433,11 @@ function PatientRegister() {
                   )}
                 </div>
 
+                {codeNotice && <p role="status" className="mt-2 text-sm text-slate-700">{codeNotice}</p>}
                 {otpSent && !otpVerified && (
                   <div className="flex gap-2">
-                    <input
+                    <label className="sr-only" htmlFor="patient-registration-code">6-digit verification code</label>
+                    <input id="patient-registration-code" name="otp" autoComplete="one-time-code" pattern="[0-9]{6}" required
                       ref={otpRef}
                       type="text"
                       inputMode="numeric"
@@ -422,9 +448,10 @@ function PatientRegister() {
                       className={inputCls + " flex-1 tracking-widest text-center"}
                     />
                     <button
-                      type="button"
+                      type="submit"
+                      value="verify-code"
                       disabled={sending}
-                      onClick={handleVerifyOtp}
+
                       className="px-4 py-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl whitespace-nowrap disabled:opacity-50 transition-colors"
                     >
                       {sending ? "Verifying..." : "Verify OTP"}
@@ -434,10 +461,10 @@ function PatientRegister() {
               </div>
 
               <div>
-                <label className={labelCls}>
+                <label className={labelCls} htmlFor="patient-bloodGroup">
                   Blood Group <span className="text-slate-400 font-normal text-[10px]">— Optional</span>
                 </label>
-                <select value={bloodGroup} onChange={(e) => setBloodGroup(e.target.value)} className={selectCls}>
+                <select id="patient-bloodGroup" name="bloodGroup" value={bloodGroup} onChange={(e) => setBloodGroup(e.target.value)} className={selectCls}>
                   <option value="">Skip for now</option>
                   <option value="A+">A+</option>
                   <option value="A-">A-</option>
@@ -450,7 +477,7 @@ function PatientRegister() {
                 </select>
               </div>
 
-              <div id="recaptcha-container"></div>
+              <div ref={captchaRef} />
             </div>
           )}
 
@@ -458,10 +485,10 @@ function PatientRegister() {
           {step === 2 && (
             <div className="space-y-4">
               <div>
-                <label className={labelCls}>
+                <label className={labelCls} htmlFor="patient-pinCode">
                   PIN Code <span className="text-red-500">*</span>
                 </label>
-                <input
+                <input id="patient-pinCode" name="pinCode" autoComplete="postal-code"
                   type="text"
                   inputMode="numeric"
                   maxLength={6}
@@ -497,8 +524,8 @@ function PatientRegister() {
                 <div className="space-y-3">
                   {postOffices.length > 1 && (
                     <div>
-                      <label className={labelCls}>Select your area</label>
-                      <select
+                      <label className={labelCls} htmlFor="patient-selectedPO">Select your area</label>
+                      <select id="patient-selectedPO" name="selectedPO"
                         value={selectedPO}
                         onChange={(e) => {
                           const idx = Number(e.target.value);
@@ -547,8 +574,8 @@ function PatientRegister() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Municipality / Ward <span className="text-slate-400 font-normal text-[10px]">— Optional</span></label>
-                      <input
+                      <label className={labelCls} htmlFor="patient-municipality">Municipality / Ward <span className="text-slate-400 font-normal text-[10px]">— Optional</span></label>
+                      <input id="patient-municipality" name="municipality"
                         type="text"
                         placeholder="e.g. Ward 12"
                         value={municipality}
@@ -557,8 +584,8 @@ function PatientRegister() {
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Urban / Rural Zone</label>
-                      <select value={urbanRural} onChange={(e) => setUrbanRural(e.target.value)} className={selectCls}>
+                      <label className={labelCls} htmlFor="patient-urbanRural">Urban / Rural Zone</label>
+                      <select id="patient-urbanRural" name="urbanRural" value={urbanRural} onChange={(e) => setUrbanRural(e.target.value)} className={selectCls}>
                         <option value="Urban">Urban</option>
                         <option value="Rural">Rural</option>
                         <option value="Semi-Urban">Semi-Urban</option>
@@ -697,16 +724,16 @@ function PatientRegister() {
 
             {step < 3 ? (
               <button
-                type="button"
-                onClick={goNext}
+                type="submit"
+                value="next"
                 className="px-8 py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-colors shadow-sm"
               >
                 Next →
               </button>
             ) : (
               <button
-                type="button"
-                onClick={handleSubmit}
+                type="submit"
+                value="register"
                 disabled={submitting || !consentTerms || !consentPrivacy || !consentStorage || !consentAnalytics}
                 className="px-8 py-3 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors shadow-sm disabled:opacity-50"
               >
@@ -714,6 +741,8 @@ function PatientRegister() {
               </button>
             )}
           </div>
+
+          </form>
 
           <div className="mt-6 pt-4 border-t border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
             <Link to="/join" className="text-slate-600 font-bold hover:text-emerald-700 hover:underline">

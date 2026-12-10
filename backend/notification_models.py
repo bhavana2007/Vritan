@@ -1,10 +1,56 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean, JSON
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean, JSON, Index, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 import uuid
 
 from database import Base
 from appointment_models import AuditMixin
+
+
+class StakeholderNotice(Base):
+    """One logical notification, committed with the application or decision that caused it."""
+
+    __tablename__ = "stakeholder_notices"
+    __table_args__ = (
+        Index("ix_stakeholder_notices_due", "email_status", "next_attempt_at"),
+        Index("ix_stakeholder_notices_application", "kind", "application_id", "id"),
+        Index("ix_stakeholder_notices_user", "user_id", "id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    event_key = Column(String(100), nullable=False, unique=True)
+    event = Column(String(32), nullable=False)
+    kind = Column(String(16), nullable=False)
+    application_id = Column(Integer, nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    stakeholder_role = Column(String(50), nullable=False)
+    recipient = Column(String(255), nullable=True)
+    applicant_name = Column(String(255), nullable=True)
+    public_id = Column(String(100), nullable=True)
+    decision_at = Column(DateTime, nullable=False)
+    reason_code = Column(String(40), nullable=True)
+    setup_token_id = Column(Integer, ForeignKey("email_verification_tokens.id", ondelete="SET NULL"), nullable=True)
+    email_status = Column(String(32), nullable=False)
+    next_attempt_at = Column(DateTime, nullable=True)
+    attempt_count = Column(Integer, nullable=False, default=0)
+    cycle_attempts = Column(Integer, nullable=False, default=0)
+    last_attempt_at = Column(DateTime, nullable=True)
+    claim_until = Column(DateTime, nullable=True)
+    is_test = Column(Boolean, nullable=False, default=False)
+
+
+class StakeholderMailAttempt(Base):
+    __tablename__ = "stakeholder_mail_attempts"
+    __table_args__ = (UniqueConstraint("notice_id", "number", name="uq_stakeholder_notice_attempt"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    notice_id = Column(Integer, ForeignKey("stakeholder_notices.id", ondelete="CASCADE"), nullable=False)
+    number = Column(Integer, nullable=False)
+    attempted_at = Column(DateTime, nullable=False)
+    recipient_policy = Column(String(24), nullable=False)
+    smtp_status = Column(String(24), nullable=False)
+    failure_reason = Column(String(64), nullable=True)
+    inbox_confirmed_at = Column(DateTime, nullable=True)
 
 class Notification(Base, AuditMixin):
     __tablename__ = 'notifications'

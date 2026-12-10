@@ -1,3 +1,5 @@
+import Modal from "./ui/Modal";
+
 function SecureFileViewer({ file, onClose }) {
   if (!file) return null;
 
@@ -7,46 +9,46 @@ function SecureFileViewer({ file, onClose }) {
   const isImage = file.mimeType.startsWith("image/");
 
   return (
-    <div className="med-modal-backdrop" role="dialog" aria-modal="true">
-      <div className="med-viewer">
-        <div className="flex flex-col gap-3 border-b border-cyan-100 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0">
-            <p className="break-words font-semibold med-title">{file.filename}</p>
-            <p className="text-sm med-muted">Secure medical file viewer</p>
-          </div>
-          <div className="grid grid-cols-2 gap-2 sm:flex">
-            <a href={file.url} download={file.filename} className="med-button-secondary text-center">
-              Download
-            </a>
-            <button type="button" onClick={onClose} className="med-button-danger">
-              Close
-            </button>
-          </div>
+    <Modal
+      isOpen={Boolean(file)}
+      onClose={onClose}
+      title={file.filename}
+      subtitle="Secure medical file viewer"
+      size="4xl"
+      closeLabel="Close file viewer"
+      footer={
+        <div className="flex justify-end gap-2">
+          <a href={file.url} download={file.filename} className="med-button-secondary text-center">
+            Download
+          </a>
+          <button type="button" onClick={onClose} className="med-button-danger">
+            Close
+          </button>
         </div>
-
-        <div className="med-viewer-body">
-          {isPdf ? (
-            <iframe
-              title={file.filename}
-              src={file.url}
-              className="h-full min-h-[70vh] w-full"
-            />
-          ) : null}
-          {isImage ? (
-            <img
-              src={file.url}
-              alt={file.filename}
-              className="mx-auto max-h-[76vh] max-w-full rounded-xl object-contain"
-            />
-          ) : null}
-          {!isPdf && !isImage ? (
-            <div className="med-alert med-alert-info">
-              Preview is not available for this file type. Use Download to open it.
-            </div>
-          ) : null}
-        </div>
+      }
+    >
+      <div className="bg-slate-50 rounded-xl p-2 sm:p-4">
+        {isPdf ? (
+          <iframe
+            title={file.filename}
+            src={file.url}
+            className="h-full min-h-[70vh] w-full rounded-lg border border-slate-200 bg-white"
+          />
+        ) : null}
+        {isImage ? (
+          <img
+            src={file.url}
+            alt={file.filename}
+            className="mx-auto max-h-[72vh] max-w-full rounded-xl object-contain"
+          />
+        ) : null}
+        {!isPdf && !isImage ? (
+          <div className="med-alert med-alert-info">
+            Preview is not available for this file type. Use Download to open it.
+          </div>
+        ) : null}
       </div>
-    </div>
+    </Modal>
   );
 }
 

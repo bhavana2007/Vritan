@@ -4,6 +4,11 @@ from unittest.mock import patch, MagicMock
 from services.gemini_service import _extract_json_object, structure_medical_text, deterministic_extraction
 from services.confidence_calculator import ConfidenceCalculator
 
+@pytest.fixture
+def configured_gemini(monkeypatch):
+    # Provider calls in these tests are mocked. Exercise the configured branch.
+    monkeypatch.setattr("services.gemini_service.GEMINI_API_KEY", "test-only")
+
 # A. Gemini response with ```json wrapper
 def test_extract_json_object_with_markdown():
     text = "```json\n{\"document_type\": \"prescription\", \"confidence_score\": 95}\n```"
@@ -19,7 +24,7 @@ def test_extract_json_object_with_prefix():
 # C. Malformed Gemini JSON -> AI_PARSE_ERROR
 @patch("services.gemini_service.execute_gemini_request_with_retry")
 @patch("services.gemini_service.classify_document_heuristic", return_value=("prescription", 50))
-def test_malformed_json_gives_parse_error(mock_heuristic, mock_gemini):
+def test_malformed_json_gives_parse_error(mock_heuristic, mock_gemini, configured_gemini):
     mock_gemini.return_value = {
         "candidates": [
             {
@@ -30,14 +35,16 @@ def test_malformed_json_gives_parse_error(mock_heuristic, mock_gemini):
         ]
     }
     result = structure_medical_text("Sample text with OCR")
+    mock_gemini.assert_called_once()
     assert result["ai_status"] == "AI_PARSE_ERROR"
 
 # D. Gemini provider unavailable -> AI_PROVIDER_UNAVAILABLE
 @patch("services.gemini_service.execute_gemini_request_with_retry")
 @patch("services.gemini_service.classify_document_heuristic", return_value=("prescription", 50))
-def test_gemini_unavailable(mock_heuristic, mock_gemini):
+def test_gemini_unavailable(mock_heuristic, mock_gemini, configured_gemini):
     mock_gemini.return_value = {"error": "503 Service Unavailable"}
     result = structure_medical_text("Sample text")
+    mock_gemini.assert_called_once()
     assert result["ai_status"] == "AI_PROVIDER_UNAVAILABLE"
 
 # E, F, M. Medicines preserved and merged properly without duplicates
@@ -45,7 +52,7 @@ def test_gemini_unavailable(mock_heuristic, mock_gemini):
 @patch("services.gemini_service.MedicationValidator.validate_medicines")
 @patch("services.gemini_service.execute_gemini_request_with_retry")
 @patch("services.gemini_service.classify_document_heuristic", return_value=("prescription", 50))
-def test_medicines_preservation(mock_heuristic, mock_gemini, mock_validate, mock_extract):
+def test_medicines_preservation(mock_heuristic, mock_gemini, mock_validate, mock_extract, configured_gemini):
     # Gemini extracted meds
     mock_gemini.return_value = {
         "candidates": [{"content": {"parts": [{"text": json.dumps({
@@ -65,6 +72,7 @@ def test_medicines_preservation(mock_heuristic, mock_gemini, mock_validate, mock
     )
     
     result = structure_medical_text("Sample OCR text")
+    mock_gemini.assert_called_once()
     meds = result.get("medicines", [])
     assert len(meds) == 3
     med_names = [m["name"] for m in meds]
@@ -77,7 +85,7 @@ def test_medicines_preservation(mock_heuristic, mock_gemini, mock_validate, mock
 @patch("services.gemini_service.deterministic_extraction")
 @patch("services.gemini_service.execute_gemini_request_with_retry")
 @patch("services.gemini_service.classify_document_heuristic", return_value=("prescription", 50))
-def test_gemini_deterministic_merge(mock_heuristic, mock_gemini, mock_det_ext):
+def test_gemini_deterministic_merge(mock_heuristic, mock_gemini, mock_det_ext, configured_gemini):
     mock_gemini.return_value = {
         "candidates": [{"content": {"parts": [{"text": json.dumps({
             "doctor_name": "Dr. Gemini",
@@ -93,6 +101,7 @@ def test_gemini_deterministic_merge(mock_heuristic, mock_gemini, mock_det_ext):
     }
     
     result = structure_medical_text("Sample text")
+    mock_gemini.assert_called_once()
     
     # Gemini doctor should win, deterministic hospital should fill in
     assert result.get("ai_status") == "AI_COMPLETED"
@@ -105,11 +114,11 @@ def test_gemini_deterministic_merge(mock_heuristic, mock_gemini, mock_det_ext):
     assert "Dr. Gemini" in str(result["ai_summary"])
     assert "Deterministic Hospital" in str(result["ai_summary"])
 
-# I. Empty Gemini medicines do not erase deterministic medicines
+# I. Empty Gemini medicines do not erase source-backed OCR medicines
 @patch("services.gemini_service.deterministic_extraction")
 @patch("services.gemini_service.execute_gemini_request_with_retry")
 @patch("services.gemini_service.classify_document_heuristic", return_value=("prescription", 50))
-def test_empty_gemini_medicines_keeps_deterministic(mock_heuristic, mock_gemini, mock_det_ext):
+def test_empty_gemini_medicines_keeps_deterministic(mock_heuristic, mock_gemini, mock_det_ext, configured_gemini):
     mock_gemini.return_value = {
         "candidates": [{"content": {"parts": [{"text": json.dumps({
             "doctor_name": "Dr. Smith",
@@ -121,13 +130,14 @@ def test_empty_gemini_medicines_keeps_deterministic(mock_heuristic, mock_gemini,
         "hospital": "",
         "patient_name": "",
         "prescription_date": "",
-        "medicines": [{"name": "Deterministic Med"}]
+        "medicines": [{"name": "Paracetamol"}]
     }
     
-    result = structure_medical_text("Sample text")
+    result = structure_medical_text("Synthetic prescription\nTab Paracetamol 500mg BD x 3 days")
+    mock_gemini.assert_called_once()
     meds = result.get("medicines", [])
     assert len(meds) == 1
-    assert meds[0]["name"] == "Deterministic Med"
+    assert meds[0]["name"].lower() == "paracetamol"
 
 # J. OCR variants
 def test_deterministic_extraction_ocr_variants():

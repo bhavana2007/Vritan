@@ -38,7 +38,7 @@ const OrgMonitoringHub = () => {
         <div className="flex h-screen bg-slate-50 font-sans">
             <OrgAdminSidebar currentPage="monitoring" />
             
-            <div className="flex-1 flex flex-col overflow-hidden ml-64">
+            <div className="flex-1 flex flex-col overflow-hidden md:ml-64">
                 <header className="bg-white border-b px-8 py-5 flex justify-between items-center shadow-sm z-10">
                     <div>
                         <h1 className="text-2xl font-bold text-slate-800">Clinical Monitoring Hub</h1>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { API_BASE, parseFastApiDetail } from "../api";
@@ -35,55 +35,72 @@ function DoctorPatientRecord() {
     { id: "create-prescription", label: "Create Prescription", icon: "✍️" },
   ];
 
-  const fetchPatientData = useCallback(async () => {
+  const accessVersion = useRef(0);
+  const hasConsent = accessStatus?.status === "approved";
+
+  const clearRecords = useCallback(() => {
+    accessVersion.current++;
+    setMedicalRecords([]);
+    setLabReports([]);
+    setPrescriptions([]);
+    setAiSummary(null);
+    setViewerFile(null);
+  }, []);
+
+  useEffect(() => {
     if (!patientUid || !token) return;
+    let active = true;
+    const endpoint = API_BASE + "/doctor/patient/" + encodeURIComponent(patientUid);
+    const options = { headers: { Authorization: "Bearer " + token }, cache: "no-store" };
 
-    try {
-      setLoading(true);
-      setError("");
-
-      const results = await Promise.allSettled([
-        fetch(`${API_BASE}/doctor/patient/${encodeURIComponent(patientUid)}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-        fetch(`${API_BASE}/doctor/patient/${encodeURIComponent(patientUid)}/access-status`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-        fetch(`${API_BASE}/doctor/patient/${encodeURIComponent(patientUid)}/ai-summary`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-      ]);
-
-      const patientResponse = results[0].status === 'fulfilled' ? results[0].value : null;
-      const accessResponse = results[1].status === 'fulfilled' ? results[1].value : null;
-      const aiSummaryResponse = results[2].status === 'fulfilled' ? results[2].value : null;
-
-      const patientData = patientResponse && patientResponse.ok ? await patientResponse.json().catch(() => ({})) : {};
-      const accessData = accessResponse && accessResponse.ok ? await accessResponse.json().catch(() => ({})) : {};
-      const aiSummaryData = aiSummaryResponse && aiSummaryResponse.ok ? await aiSummaryResponse.json().catch(() => null) : null;
-
-      if (!patientResponse || !patientResponse.ok) {
-        throw new Error(parseFastApiDetail(patientData) || "Could not load patient data");
+    async function loadPatient() {
+      try {
+        const response = await fetch(endpoint, options);
+        const data = await response.json();
+        if (!response.ok) throw new Error(parseFastApiDetail(data));
+        if (active) setPatientData(data);
+      } catch (error) {
+        if (active) setError(error.message);
+      } finally {
+        if (active) setLoading(false);
       }
-
-      setPatientData(patientData);
-      setAccessStatus(accessData);
-      setAiSummary(aiSummaryData);
-
-      if (accessData.status === "approved") {
-        await fetchMedicalRecords();
-        await fetchLabReports();
-        await fetchPrescriptions();
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load patient data");
-    } finally {
-      setLoading(false);
     }
-  }, [patientUid, token]);
+
+    async function checkConsent() {
+      try {
+        const response = await fetch(endpoint + "/access-status", options);
+        const consent = response.ok ? await response.json() : null;
+        if (!active) return;
+        if (consent?.status !== "approved") clearRecords();
+        setAccessStatus(consent);
+      } catch {
+        if (!active) return;
+        clearRecords();
+        setAccessStatus(null);
+      }
+    }
+
+    loadPatient();
+    checkConsent();
+    const timer = setInterval(checkConsent, 5000);
+    return () => { active = false; clearInterval(timer); };
+  }, [patientUid, token, clearRecords]);
+
+  useEffect(() => {
+    if (!hasConsent || !patientUid || !token) return;
+    let active = true;
+    const version = accessVersion.current;
+    fetch(API_BASE + "/doctor/patient/" + encodeURIComponent(patientUid) + "/ai-summary", {
+      headers: { Authorization: "Bearer " + token }, cache: "no-store",
+    }).then((response) => response.ok ? response.json() : null)
+      .then((data) => { if (active && version === accessVersion.current) setAiSummary(data); })
+      .catch(() => { if (active) setAiSummary(null); });
+    return () => { active = false; };
+  }, [hasConsent, patientUid, token]);
 
   const fetchMedicalRecords = useCallback(async () => {
     if (!patientUid || !token) return;
+    const version = accessVersion.current;
 
     try {
       const params = new URLSearchParams();
@@ -103,7 +120,7 @@ function DoctorPatientRecord() {
       if (!response.ok) {
         throw new Error(parseFastApiDetail(data));
       }
-      setMedicalRecords(Array.isArray(data) ? data : []);
+      if (version === accessVersion.current) setMedicalRecords(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error("Failed to fetch medical records:", err);
     }
@@ -111,6 +128,7 @@ function DoctorPatientRecord() {
 
   const fetchLabReports = useCallback(async () => {
     if (!patientUid || !token) return;
+    const version = accessVersion.current;
 
     try {
       const params = new URLSearchParams();
@@ -130,18 +148,20 @@ function DoctorPatientRecord() {
       if (!response.ok) {
         throw new Error(parseFastApiDetail(data));
       }
-      setLabReports(Array.isArray(data) ? data : []);
+      if (version === accessVersion.current) setLabReports(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error("Failed to fetch lab reports:", err);
     }
   }, [patientUid, token, labDateFilter]);
 
+  const patientId = patientData?.id;
   const fetchPrescriptions = useCallback(async () => {
-    if (!patientUid || !token) return;
+    if (!patientId || !token) return;
+    const version = accessVersion.current;
 
     try {
       const response = await fetch(
-        `${API_BASE}/prescriptions?patient_id=${patientData?.id || ""}`,
+        API_BASE + "/doctor/patient/" + patientId + "/prescriptions",
         {
           headers: { Authorization: `Bearer ${token}` },
         },
@@ -150,17 +170,14 @@ function DoctorPatientRecord() {
       if (!response.ok) {
         throw new Error(parseFastApiDetail(data));
       }
-      setPrescriptions(Array.isArray(data) ? data : []);
+      if (version === accessVersion.current) setPrescriptions(Array.isArray(data) ? data : []);
     } catch (err) {
       console.error("Failed to fetch prescriptions:", err);
     }
-  }, [patientUid, token, patientData?.id]);
+  }, [token, patientId]);
 
   useEffect(() => {
-    fetchPatientData();
-  }, [fetchPatientData]);
-
-  useEffect(() => {
+    if (!hasConsent) return;
     if (activeTab === "medical-records") {
       fetchMedicalRecords();
     }
@@ -170,9 +187,11 @@ function DoctorPatientRecord() {
     if (activeTab === "prescription-history") {
       fetchPrescriptions();
     }
-  }, [activeTab, fetchMedicalRecords, fetchLabReports, fetchPrescriptions]);
+  }, [hasConsent, activeTab, fetchMedicalRecords, fetchLabReports, fetchPrescriptions]);
 
   async function handleViewRecord(record) {
+    if (!hasConsent) return;
+    const version = accessVersion.current;
     setViewingRecordId(record.id);
 
     try {
@@ -184,6 +203,7 @@ function DoctorPatientRecord() {
         const payload = await data.text().then(JSON.parse).catch(() => ({}));
         throw new Error(parseFastApiDetail(payload));
       }
+      if (version !== accessVersion.current) return;
       const objectUrl = window.URL.createObjectURL(data);
       setViewerFile({
         url: objectUrl,
@@ -197,10 +217,12 @@ function DoctorPatientRecord() {
     }
   }
 
+  useEffect(() => {
+    const url = viewerFile?.url;
+    return () => { if (url) URL.revokeObjectURL(url); };
+  }, [viewerFile]);
+
   function closeViewer() {
-    if (viewerFile?.url) {
-      window.URL.revokeObjectURL(viewerFile.url);
-    }
     setViewerFile(null);
   }
 
@@ -229,21 +251,6 @@ function DoctorPatientRecord() {
     });
   }
 
-  function getAccessTimer() {
-    if (!accessStatus?.expires_at) return null;
-    const expiresAt = new Date(accessStatus.expires_at);
-    const now = new Date();
-    const diff = expiresAt - now;
-
-    if (diff <= 0) {
-      return "Expired";
-    }
-
-    const minutes = Math.floor(diff / 60000);
-    const seconds = Math.floor((diff % 60000) / 1000);
-    return `${minutes}:${seconds.toString().padStart(2, '0')}`;
-  }
-
   function getAccessBadge(status) {
     const statusStyles = {
       approved: "bg-emerald-100 text-emerald-700 border-emerald-200",
@@ -255,7 +262,7 @@ function DoctorPatientRecord() {
     const style = statusStyles[status] || statusStyles.none;
     return (
       <span className={`px-3 py-1 text-xs font-medium rounded-full border ${style}`}>
-        {status === "approved" ? "Active" : status === "pending" ? "Pending" : status === "denied" ? "Denied" : status === "expired" ? "Expired" : "No Access"}
+        {status === "approved" ? "Active" : status === "pending" ? "Pending" : status === "denied" ? "Denied" : status === "expired" ? "Expired" : status === "revoked" ? "Revoked" : "No Access"}
       </span>
     );
   }
@@ -297,7 +304,7 @@ function DoctorPatientRecord() {
   return (
     <div className="flex min-h-screen bg-slate-50">
       <DoctorSidebar currentPage="patients" />
-      <SecureFileViewer file={viewerFile} onClose={closeViewer} />
+      <SecureFileViewer file={hasConsent ? viewerFile : null} onClose={closeViewer} />
 
       <main className="flex-1 p-8 min-w-0">
         <div className="max-w-7xl mx-auto">
@@ -360,7 +367,7 @@ function DoctorPatientRecord() {
                     <span className="text-sm text-slate-600">Access expires in:</span>
                     <CountdownTimer
                       expiresAt={accessStatus.expires_at}
-                      onExpire={() => setAccessStatus(prev => ({ ...prev, status: "expired" }))}
+                      onExpire={() => { clearRecords(); setAccessStatus(prev => ({ ...prev, status: "expired" })); }}
                     />
                   </div>
                 )}

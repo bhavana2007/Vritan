@@ -12,6 +12,7 @@ backend/uploads/*
 
 # Environment variables
 .env
+/backend/.env.before_recovery
 
 # Build folders
 dist/
@@ -28,3 +29,43 @@ backend/uploads/**
 *.pyc
 **/serviceAccountKey.json
 **/*serviceAccount*.json
+**/*service-account*.json
+firebase-admin-test.json
+providers-test.json
+firebase-test.json
+.patient-test-private/
+**/secrets/
+backend/secrets/
+
+# Local recovery artifacts and operator reports
+*.dpapi
+*.cms
+*.sql.gz
+*.sql.gz.*
+*.sqlite
+*.sqlite3
+*.db
+backups/
+/docs/database-recovery-and-release.md
+/docs/local-database-cutover.md
+/docs/phase-7.3-local-validation.md
+
+# Local settings, deployment output and generated debug files
+.env.*
+!.env.example
+!.env.staging.example
+*.log
+*.pem
+*.pfx
+*.key
+*.bak
+*.dump
+*.zip
+.vercel/
+.railway/
+.pytest_cache/
+node_modules/
+.venv/
+venv/
+staging-export*/
+dist-*/

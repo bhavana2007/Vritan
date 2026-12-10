@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { appointmentsApi } from '../../api/appointments';
+import LocationActions from '../LocationActions';
 
 const BranchSelect = ({ data, onNext, onBack }) => {
     const [branches, setBranches] = useState([]);
@@ -67,7 +68,14 @@ const BranchSelect = ({ data, onNext, onBack }) => {
                                 <h3 className="font-bold text-slate-900 text-lg group-hover:text-blue-700 transition-colors">{branch.name}</h3>
                                 {branch.distance && <span className="text-xs font-bold text-blue-700 bg-blue-50 px-2.5 py-1 rounded-full border border-blue-100">{branch.distance}</span>}
                             </div>
-                            <p className="text-slate-500 text-sm mb-4 leading-relaxed line-clamp-2">{branch.address || branch.city}</p>
+                            <p className="text-slate-500 text-sm mb-3 leading-relaxed line-clamp-2">
+                                {branch.location?.full_address || branch.address || branch.city}
+                            </p>
+                            {branch.location && (
+                                <div onClick={(e) => e.stopPropagation()} className="mb-3">
+                                    <LocationActions location={branch.location} title={branch.name} compact />
+                                </div>
+                            )}
                             
                             <div className="pt-4 border-t border-slate-100 flex justify-between items-center text-sm">
                                 <span className="text-slate-500 font-medium">{branch.doctors_available ? `Doctors Available: ${branch.doctors_available}` : 'Select to view doctors'}</span>

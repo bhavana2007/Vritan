@@ -1,3 +1,4 @@
+from settings import local_debug
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from datetime import datetime, timedelta, timezone
@@ -8,6 +9,9 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from database import get_db
+from services.audit_service import log_privacy_event
+from services.consent import consent_status, require_record_consent
+from lab_models import DIAGNOSTIC_REPORT_TYPE
 from models import AccessRequest, Doctor, Patient, Prescription, MedicalRecord, User as UserModel
 from schemas import (
     AccessRequestPublic,
@@ -47,6 +51,8 @@ def _current_user_from_token(
     try:
         payload = decode_access_token(token)
         user_id = int(payload.get("sub", ""))
+        if payload.get("role") != "doctor":
+            raise ValueError("Invalid role")
     except (InvalidTokenError, TypeError, ValueError):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -60,6 +66,8 @@ def _current_user_from_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Doctor profile not found",
         )
+    if doctor.user.role != "doctor" or doctor.user.verification_status in ("SUSPENDED", "REJECTED"):
+        raise HTTPException(status_code=403, detail="Doctor account is inactive")
     return doctor
 
 
@@ -75,58 +83,6 @@ def _require_verified_doctor(current_doctor: Doctor) -> Doctor:
             detail="Doctor account must be verified before searching patients",
         )
     return current_doctor
-
-
-def _expire_access_requests(db: Session, patient_id: int | None = None) -> None:
-    query = db.query(AccessRequest).filter(
-        AccessRequest.status == "approved",
-        AccessRequest.expires_at.isnot(None),
-        AccessRequest.expires_at <= _now_utc(),
-    )
-    if patient_id is not None:
-        query = query.filter(AccessRequest.patient_id == patient_id)
-
-    expired_requests = query.all()
-    if not expired_requests:
-        return
-    for access_request in expired_requests:
-        access_request.status = "expired"
-    db.commit()
-
-
-def _expire_access_request_if_needed(request: AccessRequest, db: Session) -> None:
-    if (
-        request.status == "approved"
-        and request.expires_at
-        and request.expires_at <= _now_utc()
-    ):
-        request.status = "expired"
-        db.commit()
-        db.refresh(request)
-
-
-def _active_access_request(
-    db: Session,
-    *,
-    patient_id: int,
-    doctor_id: int,
-) -> AccessRequest | None:
-    _expire_access_requests(db, patient_id=patient_id)
-    request = (
-        db.query(AccessRequest)
-        .filter(
-            AccessRequest.patient_id == patient_id,
-            AccessRequest.doctor_id == doctor_id,
-            AccessRequest.status == "approved",
-        )
-        .order_by(AccessRequest.id.desc())
-        .first()
-    )
-    if request:
-        _expire_access_request_if_needed(request, db)
-        if request.status == "approved":
-            return request
-    return None
 
 
 @router.get("/me", response_model=DoctorProfile)
@@ -203,7 +159,6 @@ def doctor_dashboard_stats(
     )
 
     # Active approved patients (with non-expired approved access)
-    _expire_access_requests(db)
     active_approved_patients = (
         db.query(AccessRequest.patient_id)
         .filter(
@@ -288,7 +243,6 @@ def get_approved_patients(
     db: Session = Depends(get_db),
 ):
     _require_verified_doctor(current_doctor)
-    _expire_access_requests(db, patient_id=None)
 
     approved_requests = (
         db.query(AccessRequest)
@@ -307,7 +261,7 @@ def get_approved_patients(
     for req, patient_name, patient_uid in approved_requests:
         results.append(AccessRequestPublic(
             id=req.id,
-            status=req.status,
+            status=consent_status(req),
             created_at=req.created_at,
             expires_at=req.expires_at,
             patient_name=patient_name,
@@ -322,7 +276,6 @@ def get_pending_access_requests(
     db: Session = Depends(get_db),
 ):
     _require_verified_doctor(current_doctor)
-    _expire_access_requests(db, patient_id=None)
 
     pending_requests = (
         db.query(AccessRequest)
@@ -331,7 +284,8 @@ def get_pending_access_requests(
             or_(
                 AccessRequest.status == "pending",
                 AccessRequest.status == "denied",
-                AccessRequest.status == "expired",
+                AccessRequest.status.in_(("expired", "revoked")),
+                (AccessRequest.status == "approved") & (AccessRequest.expires_at <= _now_utc()),
             )
         )
         .join(Patient, AccessRequest.patient_id == Patient.id)
@@ -344,7 +298,7 @@ def get_pending_access_requests(
     for req, patient_name, patient_uid in pending_requests:
         results.append(AccessRequestPublic(
             id=req.id,
-            status=req.status,
+            status=consent_status(req),
             created_at=req.created_at,
             expires_at=req.expires_at,
             patient_name=patient_name,
@@ -391,12 +345,10 @@ def get_patient_full_record(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Patient not found")
     
     # Verify access to patient records
-    if not _active_access_request(
-        db,
-        patient_id=patient.id,
-        doctor_id=doctor.user_id,
-    ):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Access to patient records is not approved or has expired.")
+    action = "medical_record_read"
+    consent_id = require_record_consent(db, patient_id=patient.id, doctor_id=doctor.user_id, action=action)
+    log_privacy_event(db, actor_id=doctor.user_id, actor_role="doctor", resource="patient",
+                      resource_id=patient.id, action=action, consent_id=consent_id)
 
     return PatientProfile.model_validate(patient)
 
@@ -418,14 +370,15 @@ def get_patient_medical_records(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
     # Verify access to patient records
-    if not _active_access_request(
-        db,
-        patient_id=patient.id,
-        doctor_id=doctor.user_id,
-    ):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Access to patient records is not approved or has expired.")
+    action = "medical_record_read"
+    consent_id = require_record_consent(db, patient_id=patient.id, doctor_id=doctor.user_id, action=action)
+    log_privacy_event(db, actor_id=doctor.user_id, actor_role="doctor", resource="patient",
+                      resource_id=patient.id, action=action, consent_id=consent_id)
 
-    query = db.query(MedicalRecord).filter(MedicalRecord.patient_id == patient.id)
+    query = db.query(MedicalRecord).filter(
+        MedicalRecord.patient_id == patient.id,
+        or_(MedicalRecord.document_type.is_(None), MedicalRecord.document_type != DIAGNOSTIC_REPORT_TYPE),
+    )
     # Removed _apply_record_search as it was imported from auth.py which is not ideal
     # This needs to be replaced with a proper search function if full-text search on medical records is needed
     from routers.auth import _medical_record_public
@@ -450,12 +403,10 @@ def get_patient_prescriptions(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Patient not found")
     
     # Verify access to patient records
-    if not _active_access_request(
-        db,
-        patient_id=patient.id,
-        doctor_id=doctor.user_id,
-    ):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Access to patient records is not approved or has expired.")
+    action = "prescription_read"
+    consent_id = require_record_consent(db, patient_id=patient.id, doctor_id=doctor.user_id, action=action)
+    log_privacy_event(db, actor_id=doctor.user_id, actor_role="doctor", resource="patient",
+                      resource_id=patient.id, action=action, consent_id=consent_id)
     
     prescriptions = db.query(Prescription).filter(
         Prescription.patient_id == patient.id,
@@ -482,12 +433,10 @@ def get_patient_timeline(
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Patient not found")
     
     # Verify access to patient records
-    if not _active_access_request(
-        db,
-        patient_id=patient.id,
-        doctor_id=doctor.user_id,
-    ):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Access to patient records is not approved or has expired.")
+    action = "medical_record_read"
+    consent_id = require_record_consent(db, patient_id=patient.id, doctor_id=doctor.user_id, action=action)
+    log_privacy_event(db, actor_id=doctor.user_id, actor_role="doctor", resource="patient",
+                      resource_id=patient.id, action=action, consent_id=consent_id)
 
     timeline_events = []
 
@@ -508,7 +457,8 @@ def get_patient_timeline(
 
     # Medical Records (Uploads)
     medical_records = db.query(MedicalRecord).filter(
-        MedicalRecord.patient_id == patient.id
+        MedicalRecord.patient_id == patient.id,
+        or_(MedicalRecord.document_type.is_(None), MedicalRecord.document_type != DIAGNOSTIC_REPORT_TYPE),
     ).all()
     for mr in medical_records:
         timeline_events.append({
@@ -568,21 +518,27 @@ def generate_ai_summary(
     db: Session = Depends(get_db),
 ):
     doctor = _require_verified_doctor(current_doctor)
+    from services.provider_budget import isolated_provider_test, record_integration_event, take_provider_request
+    from settings import full_staging_enabled
+
+    if isolated_provider_test() and not full_staging_enabled():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="Patient history AI summaries are disabled in offline isolated test mode.")
     patient = db.query(Patient).filter(Patient.id == patient_id).first()
 
     if not patient:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Patient not found")
     
     # Verify access to patient records
-    if not _active_access_request(
-        db,
-        patient_id=patient.id,
-        doctor_id=doctor.user_id,
-    ):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Access to patient records is not approved or has expired.")
+    action = "medical_record_read"
+    consent_id = require_record_consent(db, patient_id=patient.id, doctor_id=doctor.user_id, action=action)
+    log_privacy_event(db, actor_id=doctor.user_id, actor_role="doctor", resource="patient",
+                      resource_id=patient.id, action=action, consent_id=consent_id)
 
     # Fetch context: medical records and prescriptions
-    medical_records = db.query(MedicalRecord).filter(MedicalRecord.patient_id == patient.id).order_by(MedicalRecord.uploaded_at.desc()).limit(10).all()
+    medical_records = db.query(MedicalRecord).filter(
+        MedicalRecord.patient_id == patient.id,
+        or_(MedicalRecord.document_type.is_(None), MedicalRecord.document_type != DIAGNOSTIC_REPORT_TYPE),
+    ).order_by(MedicalRecord.uploaded_at.desc()).limit(10).all()
     prescriptions = db.query(Prescription).filter(Prescription.patient_id == patient.id).order_by(Prescription.created_at.desc()).limit(10).all()
 
     context_lines = []
@@ -622,11 +578,12 @@ CRITICAL RULES:
 3. If the information requested is not available in the context, explicitly state: "No supporting information was found in the available records."
 4. Do not present your output as an independently verified diagnosis. State that it is a summary based on the provided records.
 """
-    from services.gemini_service import GEMINI_API_URL, GEMINI_API_KEY
+    from services.gemini_service import _gemini_api_key, _gemini_api_url
     import requests
 
-    if not GEMINI_API_KEY:
-        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Gemini API key is not configured.")
+    api_key = _gemini_api_key()
+    if not api_key or not take_provider_request("gemini"):
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="Patient history AI summaries are temporarily unavailable.")
 
     payload = {
         "contents": [
@@ -642,10 +599,10 @@ CRITICAL RULES:
 
     try:
         response = requests.post(
-            GEMINI_API_URL,
-            params={"key": GEMINI_API_KEY},
+            _gemini_api_url(),
+            headers={"x-goog-api-key": api_key},
             json=payload,
-            timeout=30,
+            timeout=(5, 45),
         )
         response.raise_for_status()
         result = response.json()
@@ -661,12 +618,14 @@ CRITICAL RULES:
         if not summary:
             raise ValueError("Empty response from Gemini")
             
+        record_integration_event("gemini", "success", operation="doctor_ai_summary")
         return AISummaryResponse(
             summary=summary,
             sources=sources
         )
     except Exception as e:
-        print(f"Gemini AI Summary Error: {e}")
+        record_integration_event("gemini", "error", operation="doctor_ai_summary", error=type(e).__name__)
+        local_debug(f"Gemini AI summary failed ({type(e).__name__})")
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Failed to generate AI summary. Please try again later.")
 
 
@@ -708,7 +667,8 @@ def get_recent_activity(
         .join(Patient, AccessRequest.patient_id == Patient.id)
         .filter(
             AccessRequest.doctor_id == current_doctor.user_id,
-            AccessRequest.status == "approved"
+            AccessRequest.status == "approved",
+        AccessRequest.expires_at > _now_utc(),
         )
         .order_by(AccessRequest.created_at.desc())
         .limit(10)
@@ -850,7 +810,8 @@ def get_doctor_insights(
 
     approved_requests = db.query(AccessRequest).filter(
         AccessRequest.doctor_id == current_doctor.user_id,
-        AccessRequest.status == "approved"
+        AccessRequest.status == "approved",
+        AccessRequest.expires_at > _now_utc(),
     ).all()
 
     for ar in approved_requests:
@@ -1044,6 +1005,7 @@ def get_doctor_analytics(
         .filter(
             AccessRequest.doctor_id == current_doctor.user_id,
             AccessRequest.status == "approved",
+            AccessRequest.expires_at > _now_utc(),
         )
         .distinct()
         .all()
@@ -1128,12 +1090,9 @@ def get_patient_ai_summary(
     if not patient:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Patient not found")
 
-    # Verify doctor consent for patient
-    if not _active_access_request(db, patient_id=patient.id, doctor_id=current_doctor.user_id):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access to patient records is not approved or has expired.",
-        )
+    consent_id = require_record_consent(db, patient_id=patient.id, doctor_id=current_doctor.user_id, action="medical_record_read")
+    log_privacy_event(db, actor_id=current_doctor.user_id, actor_role="doctor", resource="patient",
+                      resource_id=patient.id, action="medical_record_read", consent_id=consent_id)
 
     # Fetch dynamic snapshot without persisting
     from services.clinical_snapshot import ClinicalSnapshotService
@@ -1364,3 +1323,111 @@ def update_profile_settings(
         
     db.commit()
     return {"message": "Profile settings updated successfully"}
+
+
+class ClinicLocationPayload(BaseModel):
+    clinic_name: Optional[str] = None
+    clinic_address: Optional[str] = None
+    clinic_city: Optional[str] = None
+    clinic_district: Optional[str] = None
+    clinic_state: Optional[str] = None
+    clinic_pin_code: Optional[str] = None
+    clinic_landmark: Optional[str] = None
+    clinic_latitude: Optional[str] = None
+    clinic_longitude: Optional[str] = None
+    clinic_google_place_id: Optional[str] = None
+    clinic_location_verified: Optional[bool] = None
+
+
+@router.get("/clinic-location")
+def get_doctor_clinic_location(
+    current_doctor: Doctor = Depends(_current_user_from_token),
+    db: Session = Depends(get_db),
+):
+    from org_models import Branch, BranchDoctorAffiliation, Department, Organization
+    from services.location_service import branch_location_payload, doctor_clinic_location_payload
+
+    affiliations = (
+        db.query(BranchDoctorAffiliation, Branch, Organization, Department)
+        .join(Branch, Branch.id == BranchDoctorAffiliation.branch_id)
+        .join(Organization, Organization.id == Branch.organization_id)
+        .outerjoin(Department, Department.id == BranchDoctorAffiliation.department_id)
+        .filter(
+            BranchDoctorAffiliation.doctor_id == current_doctor.user_id,
+            BranchDoctorAffiliation.is_deleted.is_(False),
+            BranchDoctorAffiliation.status == "ACTIVE",
+        )
+        .all()
+    )
+    return {
+        "practice_type": current_doctor.practice_type,
+        "clinic_location": doctor_clinic_location_payload(current_doctor),
+        "hospital_affiliations": [
+            {
+                "organization_name": org.name,
+                "branch_id": branch.id,
+                "branch_name": branch.name,
+                "department_name": dept.name if dept else current_doctor.specialization,
+                "employment_type": aff.employment_type,
+                "location": branch_location_payload(branch, org, department_name=dept.name if dept else None),
+            }
+            for aff, branch, org, dept in affiliations
+        ],
+    }
+
+
+@router.put("/clinic-location")
+def update_doctor_clinic_location(
+    payload: ClinicLocationPayload,
+    current_doctor: Doctor = Depends(_current_user_from_token),
+    db: Session = Depends(get_db),
+):
+    from services.location_service import (
+        doctor_clinic_location_payload,
+        notify_location_change_for_clinic,
+        validate_coordinates,
+        validate_pincode,
+    )
+
+    try:
+        lat, lng = validate_coordinates(payload.clinic_latitude, payload.clinic_longitude)
+        pin = validate_pincode(payload.clinic_pin_code)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    if payload.clinic_name is not None:
+        current_doctor.clinic_name = payload.clinic_name.strip() or None
+    if payload.clinic_address is not None:
+        current_doctor.clinic_address = payload.clinic_address.strip() or None
+    if payload.clinic_city is not None:
+        current_doctor.clinic_city = payload.clinic_city.strip() or None
+    if payload.clinic_district is not None:
+        current_doctor.clinic_district = payload.clinic_district.strip() or None
+    if payload.clinic_state is not None:
+        current_doctor.clinic_state = payload.clinic_state.strip() or None
+    if payload.clinic_pin_code is not None:
+        current_doctor.clinic_pin_code = pin
+    if payload.clinic_landmark is not None:
+        current_doctor.clinic_landmark = payload.clinic_landmark.strip() or None
+    if payload.clinic_latitude is not None or payload.clinic_longitude is not None:
+        current_doctor.clinic_latitude = str(lat) if lat is not None else None
+        current_doctor.clinic_longitude = str(lng) if lng is not None else None
+    if payload.clinic_google_place_id is not None:
+        current_doctor.clinic_google_place_id = payload.clinic_google_place_id.strip() or None
+
+    has_coords = bool(current_doctor.clinic_latitude and current_doctor.clinic_longitude)
+    if payload.clinic_location_verified is not None:
+        current_doctor.clinic_location_verified = bool(payload.clinic_location_verified and has_coords and current_doctor.clinic_address)
+    elif has_coords and current_doctor.clinic_address:
+        current_doctor.clinic_location_verified = True
+    current_doctor.clinic_location_verification_status = "VERIFIED" if current_doctor.clinic_location_verified else "UNVERIFIED"
+    current_doctor.clinic_location_updated_at = _now_utc()
+
+    affected = notify_location_change_for_clinic(db, current_doctor)
+    db.commit()
+    db.refresh(current_doctor)
+    return {
+        "message": "Consultation clinic location updated successfully",
+        "affected_appointments": affected,
+        "clinic_location": doctor_clinic_location_payload(current_doctor),
+    }

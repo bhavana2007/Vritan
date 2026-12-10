@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 
 import { API_BASE, parseFastApiDetail } from "../api";
 import { useAuth } from "../hooks/useAuth";
+import Modal from "../components/ui/Modal";
 
 function formatDate(value) {
   if (!value) return "Not provided";
@@ -439,58 +440,65 @@ function DoctorPrescriptions() {
           ) : null}
         </section>
 
-        {showSignatureUpload ? (
-          <div className="med-modal-backdrop" role="dialog" aria-modal="true">
-            <div className="med-confirm-modal">
-              <h2 className="text-xl font-semibold med-title">Upload Signature</h2>
-              <p className="mt-3 med-muted">
-                Upload your signature image. This will appear on all your prescriptions.
+        <Modal
+          isOpen={Boolean(showSignatureUpload)}
+          onClose={() => {
+            if (!uploadingSignature) {
+              setShowSignatureUpload(false);
+              setSignatureFile(null);
+              setSignatureMessage("");
+            }
+          }}
+          title="Upload Signature"
+          size="md"
+          closeLabel="Close signature upload"
+        >
+          <p className="med-muted text-sm">
+            Upload your signature image. This will appear on all your prescriptions.
+          </p>
+          <form onSubmit={handleSignatureUpload} className="mt-5 space-y-4">
+            <label className="med-file-button">
+              Select Signature Image
+              <input
+                type="file"
+                accept="image/*"
+                onChange={(e) => setSignatureFile(e.target.files?.[0])}
+                className="sr-only"
+              />
+            </label>
+            {signatureFile ? (
+              <p className="med-alert med-alert-info">
+                Selected: {signatureFile.name}
               </p>
-              <form onSubmit={handleSignatureUpload} className="mt-5 space-y-4">
-                <label className="med-file-button">
-                  Select Signature Image
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={(e) => setSignatureFile(e.target.files?.[0])}
-                    className="sr-only"
-                  />
-                </label>
-                {signatureFile ? (
-                  <p className="med-alert med-alert-info">
-                    Selected: {signatureFile.name}
-                  </p>
-                ) : null}
-                {signatureMessage ? (
-                  <p className={`med-alert ${signatureMessage.includes("success") ? "med-alert-success" : "med-alert-danger"}`}>
-                    {signatureMessage}
-                  </p>
-                ) : null}
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowSignatureUpload(false);
-                      setSignatureFile(null);
-                      setSignatureMessage("");
-                    }}
-                    disabled={uploadingSignature}
-                    className="med-button-secondary"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={uploadingSignature}
-                    className="med-button"
-                  >
-                    {uploadingSignature ? "Uploading..." : "Upload"}
-                  </button>
-                </div>
-              </form>
+            ) : null}
+            {signatureMessage ? (
+              <p className={`med-alert ${signatureMessage.includes("success") ? "med-alert-success" : "med-alert-danger"}`}>
+                {signatureMessage}
+              </p>
+            ) : null}
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSignatureUpload(false);
+                  setSignatureFile(null);
+                  setSignatureMessage("");
+                }}
+                disabled={uploadingSignature}
+                className="med-button-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={uploadingSignature}
+                className="med-button"
+              >
+                {uploadingSignature ? "Uploading..." : "Upload"}
+              </button>
             </div>
-          </div>
-        ) : null}
+          </form>
+        </Modal>
       </div>
     </div>
   );
@@ -1045,7 +1053,7 @@ function PrescriptionView({ prescription, token, onBack, onEdit, canDelete, onDe
                 <div>
                   <p className="text-xs font-semibold uppercase text-gray-500">Doctor's Signature</p>
                   {details.doctor_signature_url ? (
-                    <img src={`${API_BASE}${details.doctor_signature_url}`} alt="Signature" className="mt-2 h-16 w-auto" />
+                    <img src={details.doctor_signature_url} alt="Signature" className="mt-2 h-16 w-auto" />
                   ) : (
                     <p className="mt-2 text-sm italic text-gray-400">Signature not available</p>
                   )}

@@ -27,6 +27,9 @@ export const doctorAuthService = {
 };
 
 export const patientAuthService = {
+  register(payload) {
+    return postJson("/register", payload);
+  },
   async loginWithOtp(mobile, firebase_id_token) {
     try {
       return await postJson("/login/patient-firebase", { mobile, firebase_id_token });
@@ -45,6 +48,27 @@ export const adminAuthService = {
       identifier: identifier.trim().toLowerCase(),
       password,
     });
+  },
+  loginWithGoogle(firebase_id_token) {
+    return postJson("/admin/login/google", { firebase_id_token });
+  },
+  googleStatus() {
+    return apiClient.get("/admin/google/status", { redirectOnUnauthorized: false });
+  },
+  linkGoogle(firebase_id_token, password) {
+    return apiClient.post("/admin/google/link", { firebase_id_token, password }, { redirectOnUnauthorized: false });
+  },
+  unlinkGoogle(password) {
+    return apiClient.post("/admin/google/unlink", { password }, { redirectOnUnauthorized: false });
+  },
+};
+
+export const stakeholderGoogleService = {
+  availability() {
+    return apiClient.get("/auth/google/availability");
+  },
+  login(firebase_id_token, expected_role) {
+    return postJson("/login/google", { firebase_id_token, expected_role });
   },
 };
 

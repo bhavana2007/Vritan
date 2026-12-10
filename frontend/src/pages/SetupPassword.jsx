@@ -1,7 +1,7 @@
+import { API_BASE } from "../api";
 import { useState, useEffect } from "react";
 import { useSearchParams, Link, useNavigate } from "react-router-dom";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 function PasswordStrength({ password }) {
   const checks = [
@@ -68,6 +68,49 @@ function PasswordStrength({ password }) {
   );
 }
 
+const Wrapper = ({ children }) => (
+  <div
+    style={{
+      minHeight: "100vh",
+      background: "linear-gradient(135deg, #f0fdf4 0%, #ecfdf5 60%, #f0f9ff 100%)",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      padding: "40px 16px",
+      fontFamily: "'Segoe UI', Arial, sans-serif",
+    }}
+  >
+    <div
+      style={{
+        width: "100%",
+        maxWidth: 480,
+        background: "#fff",
+        borderRadius: 20,
+        boxShadow: "0 8px 48px rgba(0,0,0,0.10)",
+        border: "1px solid #e2e8f0",
+        overflow: "hidden",
+      }}
+    >
+      {/* Brand Header */}
+      <div
+        style={{
+          background: "linear-gradient(135deg, #059669 0%, #047857 100%)",
+          padding: "28px 36px",
+          textAlign: "center",
+        }}
+      >
+        <div style={{ fontSize: 28, fontWeight: 900, color: "#fff", letterSpacing: "-0.5px" }}>
+          🏥 Vritan
+        </div>
+        <div style={{ fontSize: 12, color: "#a7f3d0", fontWeight: 600, letterSpacing: 1, textTransform: "uppercase" }}>
+          Healthcare Network
+        </div>
+      </div>
+      <div style={{ padding: "32px 36px" }}>{children}</div>
+    </div>
+  </div>
+);
+
 export default function SetupPassword() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -88,10 +131,13 @@ export default function SetupPassword() {
       setTokenState("invalid");
       return;
     }
+    const controller = new AbortController();
+    setTokenState("checking");
     (async () => {
       try {
-        const res = await fetch(`${API_BASE}/validate-setup-token?token=${encodeURIComponent(token)}`);
+        const res = await fetch(`${API_BASE}/validate-setup-token?token=${encodeURIComponent(token)}`, { signal: controller.signal });
         const json = await res.json();
+        if (controller.signal.aborted) return;
         if (json.valid) {
           setEmail(json.email || "");
           setTokenState("valid");
@@ -99,13 +145,17 @@ export default function SetupPassword() {
           setTokenState(json.message?.includes("expired") ? "expired" : "invalid");
         }
       } catch {
-        setTokenState("invalid");
+        if (!controller.signal.aborted) setTokenState("invalid");
       }
     })();
+    return () => controller.abort();
   }, [token]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const fields = new FormData(e.currentTarget);
+    const newPassword = String(fields.get("newPassword") || "");
+    const confirmPassword = fields.get("confirmPassword");
     setError("");
     if (newPassword !== confirmPassword) {
       setError("Passwords do not match.");
@@ -148,48 +198,7 @@ export default function SetupPassword() {
     background: "#fff",
   };
 
-  const Wrapper = ({ children }) => (
-    <div
-      style={{
-        minHeight: "100vh",
-        background: "linear-gradient(135deg, #f0fdf4 0%, #ecfdf5 60%, #f0f9ff 100%)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        padding: "40px 16px",
-        fontFamily: "'Segoe UI', Arial, sans-serif",
-      }}
-    >
-      <div
-        style={{
-          width: "100%",
-          maxWidth: 480,
-          background: "#fff",
-          borderRadius: 20,
-          boxShadow: "0 8px 48px rgba(0,0,0,0.10)",
-          border: "1px solid #e2e8f0",
-          overflow: "hidden",
-        }}
-      >
-        {/* Brand Header */}
-        <div
-          style={{
-            background: "linear-gradient(135deg, #059669 0%, #047857 100%)",
-            padding: "28px 36px",
-            textAlign: "center",
-          }}
-        >
-          <div style={{ fontSize: 28, fontWeight: 900, color: "#fff", letterSpacing: "-0.5px" }}>
-            🏥 Vritan
-          </div>
-          <div style={{ fontSize: 12, color: "#a7f3d0", fontWeight: 600, letterSpacing: 1, textTransform: "uppercase" }}>
-            Healthcare Network
-          </div>
-        </div>
-        <div style={{ padding: "32px 36px" }}>{children}</div>
-      </div>
-    </div>
-  );
+
 
   if (tokenState === "checking") {
     return (
@@ -365,15 +374,17 @@ export default function SetupPassword() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit}>
+        <form method="post" onSubmit={handleSubmit}>
+          <label className="sr-only" htmlFor="setup-username">Account email</label>
+          <input className="sr-only" tabIndex={-1} id="setup-username" name="username" autoComplete="username" value={email} readOnly />
           <div style={{ marginBottom: 16 }}>
-            <label style={{ display: "block", fontWeight: 700, fontSize: 12, color: "#374151", marginBottom: 6 }}>
+            <label htmlFor="setup-newPassword" style={{ display: "block", fontWeight: 700, fontSize: 12, color: "#374151", marginBottom: 6 }}>
               New Password *
             </label>
             <div style={{ position: "relative" }}>
               <input
+                id="setup-newPassword" name="newPassword" autoComplete="new-password" minLength={8} maxLength={128}
                 type={showPw ? "text" : "password"}
-                value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 placeholder="••••••••"
                 required
@@ -381,6 +392,7 @@ export default function SetupPassword() {
               />
               <button
                 type="button"
+                aria-controls="setup-newPassword" aria-label={showPw ? "Hide password" : "Show password"}
                 onClick={() => setShowPw(!showPw)}
                 style={{
                   position: "absolute",
@@ -401,13 +413,13 @@ export default function SetupPassword() {
           </div>
 
           <div style={{ marginBottom: 24 }}>
-            <label style={{ display: "block", fontWeight: 700, fontSize: 12, color: "#374151", marginBottom: 6 }}>
+            <label htmlFor="setup-confirmPassword" style={{ display: "block", fontWeight: 700, fontSize: 12, color: "#374151", marginBottom: 6 }}>
               Confirm Password *
             </label>
             <div style={{ position: "relative" }}>
               <input
+                id="setup-confirmPassword" name="confirmPassword" autoComplete="new-password" minLength={8} maxLength={128}
                 type={showConfirm ? "text" : "password"}
-                value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="••••••••"
                 required
@@ -424,6 +436,7 @@ export default function SetupPassword() {
               />
               <button
                 type="button"
+                aria-controls="setup-confirmPassword" aria-label={showConfirm ? "Hide password" : "Show password"}
                 onClick={() => setShowConfirm(!showConfirm)}
                 style={{
                   position: "absolute",
@@ -449,16 +462,16 @@ export default function SetupPassword() {
 
           <button
             type="submit"
-            disabled={submitting || !newPassword || newPassword !== confirmPassword || newPassword.length < 8}
+            disabled={submitting}
             style={{
               width: "100%",
               padding: "14px",
               background:
-                submitting || !newPassword || newPassword !== confirmPassword || newPassword.length < 8
+                submitting
                   ? "#e2e8f0"
                   : "linear-gradient(135deg, #059669, #047857)",
               color:
-                submitting || !newPassword || newPassword !== confirmPassword || newPassword.length < 8
+                submitting
                   ? "#94a3b8"
                   : "#fff",
               border: "none",

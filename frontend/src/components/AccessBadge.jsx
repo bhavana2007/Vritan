@@ -1,5 +1,3 @@
-import React from "react";
-
 function AccessBadge({ status, className = "" }) {
   const statusConfig = {
     none: { label: "No Permission", color: "bg-gray-100 text-gray-800" },
@@ -7,6 +5,7 @@ function AccessBadge({ status, className = "" }) {
     approved: { label: "Approved", color: "bg-green-100 text-green-800" },
     denied: { label: "Denied", color: "bg-red-100 text-red-800" },
     expired: { label: "Expired", color: "bg-gray-100 text-gray-800" },
+    revoked: { label: "Revoked", color: "bg-red-100 text-red-800" },
   };
 
   const config = statusConfig[status] || statusConfig.none;

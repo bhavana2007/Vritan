@@ -1,8 +1,10 @@
-import { Link, useNavigate } from "react-router-dom";
+import VerificationEmailCorrection from "../components/VerificationEmailCorrection";
+import PasswordInput from "../components/PasswordInput";
+import { API_BASE } from "../api";
+import { Link } from "react-router-dom";
 import { useState, useEffect } from "react";
-import { apiClient } from "../api/client";
+import { apiClient, formatApiError } from "../api/client";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 function ProgressBar({ current, steps }) {
   return (
     <div className="flex items-center justify-center gap-0 w-full max-w-md mx-auto mb-6">
@@ -47,7 +49,6 @@ function ProgressBar({ current, steps }) {
 }
 
 function DoctorRegister() {
-  const navigate = useNavigate();
   const digits = (val) => String(val || "").replace(/\D/g, "");
   const [step, setStep] = useState(1);
   const STEPS = ["Identity", "Credentials", "Practice Info", "Verification"];
@@ -58,8 +59,6 @@ function DoctorRegister() {
   const [dob, setDob] = useState("");
   const [mobile, setMobile] = useState("");
   const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
 
   /* Step 2 – Credentials */
   const [licenseNumber, setLicenseNumber] = useState("");
@@ -91,7 +90,7 @@ function DoctorRegister() {
 
   /* Shared State */
   const [errorMessage, setErrorMessage] = useState("");
-  const [successMessage, setSuccessMessage] = useState("");
+  const [errorTitle, setErrorTitle] = useState("Registration Error");
   const [vritanIdGenerated, setVritanIdGenerated] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -166,9 +165,12 @@ function DoctorRegister() {
     fetchPin();
   }, [clinicPinCode, practiceType]);
 
-  const validateStep = (s) => {
+  const validateStep = (s, fields) => {
     setErrorMessage("");
     if (s === 1) {
+      const email = String(fields.get("email") || "");
+      const password = String(fields.get("password") || "");
+      const confirmPassword = fields.get("confirmPassword");
       if (!fullName.trim()) return err("Full Name is required.");
       if (!gender) return err("Select gender.");
       if (!dob) return err("Date of Birth is required.");
@@ -185,9 +187,6 @@ function DoctorRegister() {
       if (!yearsOfExperience || Number(yearsOfExperience) < 0) return err("Enter valid years of experience.");
     }
     if (s === 3) {
-      if ((practiceType === "Hospital / Healthcare Organization" || practiceType === "Hybrid") && !selectedHospital) {
-        return err("Please search and select a registered hospital affiliation from the suggestions list.");
-      }
       if (practiceType === "Independent Clinic" || practiceType === "Hybrid") {
         if (!clinicPinCode || clinicPinCode.length !== 6) return err("Enter a valid 6-digit PIN code.");
         if (!clinicAddress.trim()) return err("Clinic Address is required.");
@@ -201,8 +200,8 @@ function DoctorRegister() {
     return false;
   };
 
-  const goNext = () => {
-    if (!validateStep(step)) return;
+  const goNext = (fields) => {
+    if (!validateStep(step, fields)) return;
     setStep((s) => Math.min(s + 1, STEPS.length));
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
@@ -214,8 +213,11 @@ function DoctorRegister() {
   };
 
   const [otpCode, setOtpCode] = useState("");
+  const [emailSent, setEmailSent] = useState(false);
   const [otpVerifying, setOtpVerifying] = useState(false);
+  const [resendingOtp, setResendingOtp] = useState(false);
   const [otpError, setOtpError] = useState("");
+  const [otpInfo, setOtpInfo] = useState("");
   const [otpSuccess, setOtpSuccess] = useState("");
   const [resendCountdown, setResendCountdown] = useState(0);
 
@@ -229,43 +231,72 @@ function DoctorRegister() {
 
   const handleVerifyOtp = async (e) => {
     e.preventDefault();
+    const otpCode = String(new FormData(e.currentTarget).get("otp") || "");
     if (otpCode.length !== 6) {
       setOtpError("Please enter the 6-digit OTP code.");
       return;
     }
     setOtpVerifying(true);
     setOtpError("");
+    setOtpInfo("");
     setOtpSuccess("");
     try {
       await apiClient.post("/verify-email-otp", {
         email: email.trim().toLowerCase(),
-        otp: otpCode.trim()
+        otp: otpCode.trim(),
+        role: "doctor",
       });
       setStep(6);
     } catch (err) {
-      setOtpError(err?.data?.detail || err?.message || "Invalid or expired OTP code.");
+      const formatted = formatApiError(err, "Invalid or expired OTP code.");
+      setOtpError(`${formatted.title}: ${formatted.message}`);
     } finally {
       setOtpVerifying(false);
     }
   };
 
   const handleResendOtp = async () => {
-    if (resendCountdown > 0) return;
+    if (resendCountdown > 0 || resendingOtp) return;
+    setResendingOtp(true);
     setOtpError("");
+    setOtpInfo("");
     setOtpSuccess("");
     try {
-      await apiClient.post("/resend-email-otp", {
-        email: email.trim().toLowerCase()
+      const res = await apiClient.post("/resend-email-otp", {
+        email: email.trim().toLowerCase(),
+        role: "doctor",
       });
-      setOtpSuccess("A new OTP code has been sent to your email.");
+      if (res?.email_sent !== true) {
+        setEmailSent(false);
+        if (res?.retry_after) setResendCountdown(res.retry_after);
+        setOtpError(res?.email_error || res?.message || "Verification email could not be delivered.");
+        return;
+      }
+      setEmailSent(true);
+      setOtpSuccess(res?.message || "A new verification code was sent to your email.");
       setResendCountdown(60);
     } catch (err) {
-      setOtpError(err?.data?.detail || err?.message || "Failed to resend OTP.");
+      const formatted = formatApiError(err, "Failed to resend OTP.");
+      if (err.retryAfter) setResendCountdown(err.retryAfter);
+      setEmailSent(false);
+      setOtpError(`${formatted.title}: ${formatted.message}`);
+    } finally {
+      setResendingOtp(false);
     }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const fields = new FormData(e.currentTarget);
+    if (step !== 4) return goNext(fields);
+    const email = String(fields.get("email") || "").trim().toLowerCase();
+    setEmail(email);
+    const password = String(fields.get("password") || "");
+    if (password !== fields.get("confirmPassword") || password.length < 8) {
+      setErrorMessage("Check that your passwords match and contain at least 8 characters.");
+      setStep(1);
+      return;
+    }
     if (!licenseFile) {
       setErrorMessage("Medical Registration Certificate is mandatory.");
       return;
@@ -276,6 +307,7 @@ function DoctorRegister() {
     }
 
     setErrorMessage("");
+    setErrorTitle("Registration Error");
     setSubmitting(true);
 
     try {
@@ -329,16 +361,7 @@ function DoctorRegister() {
         formData.append("invite_token", inviteToken);
       }
 
-      // Perform multipart POST request
-      const response = await fetch(`${API_BASE}/register-doctor`, {
-        method: "POST",
-        body: formData
-      });
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.detail || "Registration submission failed.");
-      }
+      const data = await apiClient.post("/register-doctor", formData, { redirectOnUnauthorized: false });
 
       // Handle invitation accepted redirect path (clean redirection to /sign-in)
       if (data.status === "APPROVED") {
@@ -348,10 +371,34 @@ function DoctorRegister() {
       }
 
       setVritanIdGenerated(data.vritan_id || "");
-      setStep(5);
+      setOtpCode("");
+      setOtpInfo("");
+      setOtpError("");
+      setOtpSuccess("");
+      setEmailSent(data.email_sent === true);
+      setResendCountdown(data.email_sent ? 60 : data.retry_after || 0);
+      if (data.status !== "PENDING_ADMIN_APPROVAL") {
+        if (data.email_sent === true) {
+          setOtpSuccess(data.message || "A verification code was sent to your email.");
+        } else {
+          setOtpError(data.email_error || "Registration saved. The verification email could not be sent.");
+        }
+      }
+      setStep(data.status === "PENDING_ADMIN_APPROVAL" ? 6 : 5);
     } catch (err) {
       console.error(err);
-      setErrorMessage(err.message || "An error occurred during submission.");
+      const formatted = formatApiError(err, "Registration submission failed.");
+      if (err?.status === 409 && formatted.message.toLowerCase().includes("pending email verification")) {
+        setOtpCode("");
+        setEmailSent(false);
+        setOtpError("");
+        setOtpSuccess("");
+        setOtpInfo("An existing pending application was found for this email. Resume verification by entering your 6-digit OTP or clicking Resend Verification Email OTP below.");
+        setStep(5);
+        return;
+      }
+      setErrorTitle(formatted.title);
+      setErrorMessage(formatted.message);
     } finally {
       setSubmitting(false);
     }
@@ -429,36 +476,22 @@ function DoctorRegister() {
           )}
 
           {errorMessage && (
-            <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl">
-              ⚠️ {errorMessage}
-            </div>
-          )}
-
-          {successMessage && (
-            <div className="p-6 bg-emerald-50 text-emerald-800 rounded-2xl border border-emerald-200 space-y-4 text-center">
-              <p className="font-bold text-sm">{successMessage}</p>
-              {vritanIdGenerated && (
-                <div className="p-3 bg-white border border-emerald-300 rounded-xl inline-block">
-                  <span className="text-[10px] font-bold text-slate-400 block uppercase">Generated Vritan ID</span>
-                  <span className="text-lg font-mono font-extrabold text-emerald-700">{vritanIdGenerated}</span>
+            <div className="mb-4 p-3 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl space-y-2">
+              <div className="text-[10px] uppercase tracking-wider font-extrabold text-red-800">⚠️ {errorTitle}</div>
+              <p>{errorMessage}</p>
+              {errorMessage.toLowerCase().includes("account") && (
+                <div className="flex flex-wrap gap-3 text-emerald-800 underline">
+                  <Link to="/account">Sign in to your Vritan account to add Doctor role</Link>
+                  <Link to="/login">Sign in / Recover pending verification</Link>
                 </div>
               )}
-              <div className="text-xs text-slate-600 bg-white/70 p-3 rounded-xl max-w-md mx-auto leading-relaxed border">
-                Your credentials will be reviewed by the Vritan Verification Team. You will receive an email once your account has been approved.
-              </div>
-              <div>
-                <Link to="/sign-in" className="text-xs font-bold text-emerald-700 underline mt-2 inline-block">
-                  Proceed to Sign In →
-                </Link>
-              </div>
             </div>
           )}
 
-          {!successMessage && step <= 4 && (
-            <form onSubmit={handleSubmit} className="space-y-4">
+          {step <= 4 && (
+            <form method="post" onSubmit={handleSubmit} className="space-y-4">
               {/* Step 1: Identity */}
-              {step === 1 && (
-                <div className="space-y-4">
+              <div hidden={step !== 1} className="space-y-4">
                   {inviteToken && invitingOrgName && (
                     <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl space-y-1">
                       <div className="font-extrabold text-sm">🏥 Invitation Active!</div>
@@ -470,8 +503,8 @@ function DoctorRegister() {
                     </div>
                   )}
                   <div>
-                    <label className={labelCls}>Full Name *</label>
-                    <input
+                    <label className={labelCls} htmlFor="doctor-fullName">Full Name *</label>
+                    <input id="doctor-fullName" name="fullName" autoComplete="name"
                       type="text"
                       placeholder="Dr. Full Name"
                       value={fullName}
@@ -481,8 +514,8 @@ function DoctorRegister() {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Gender *</label>
-                      <select value={gender} onChange={(e) => setGender(e.target.value)} className={selectCls}>
+                      <label className={labelCls} htmlFor="doctor-gender">Gender *</label>
+                      <select id="doctor-gender" name="gender" autoComplete="sex" value={gender} onChange={(e) => setGender(e.target.value)} className={selectCls}>
                         <option value="">Select gender</option>
                         <option value="Male">Male</option>
                         <option value="Female">Female</option>
@@ -490,8 +523,8 @@ function DoctorRegister() {
                       </select>
                     </div>
                     <div>
-                      <label className={labelCls}>Date of Birth *</label>
-                      <input
+                      <label className={labelCls} htmlFor="doctor-dob">Date of Birth *</label>
+                      <input id="doctor-dob" name="dob" autoComplete="bday"
                         type="date"
                         value={dob}
                         onChange={(e) => setDob(e.target.value)}
@@ -501,8 +534,8 @@ function DoctorRegister() {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Mobile Number *</label>
-                      <input
+                      <label className={labelCls} htmlFor="doctor-mobile">Mobile Number *</label>
+                      <input id="doctor-mobile" name="mobile" autoComplete="tel"
                         type="tel"
                         placeholder="Mobile for clinical alerts"
                         value={mobile}
@@ -511,50 +544,44 @@ function DoctorRegister() {
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Official Email *</label>
-                      <input
+                      <label className={labelCls} htmlFor="doctor-email">Official Email *</label>
+                      <input id="doctor-email" name="email" autoComplete="email"
                         type="email"
                         placeholder="doctor@institution.org"
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         readOnly={!!inviteToken}
-                        disabled={!!inviteToken}
                         className={inputCls + (inviteToken ? " bg-slate-100 cursor-not-allowed" : "")}
                       />
                     </div>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Password *</label>
-                      <input
-                        type="password"
+                      <label className={labelCls} htmlFor="doctor-password">Password *</label>
+                      <PasswordInput id="doctor-password" name="password" autoComplete="new-password"
+                        minLength={8} maxLength={128}
                         placeholder="Min 8 characters"
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
                         className={inputCls}
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Confirm Password *</label>
-                      <input
-                        type="password"
+                      <label className={labelCls} htmlFor="doctor-confirmPassword">Confirm Password *</label>
+                      <PasswordInput id="doctor-confirmPassword" name="confirmPassword" autoComplete="new-password"
+                        minLength={8} maxLength={128}
                         placeholder="Confirm password"
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
                         className={inputCls}
                       />
                     </div>
                   </div>
                 </div>
-              )}
 
               {/* Step 2: Professional Credentials */}
               {step === 2 && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Medical Registration ID *</label>
-                      <input
+                      <label className={labelCls} htmlFor="doctor-licenseNumber">Medical Registration ID *</label>
+                      <input id="doctor-licenseNumber" name="licenseNumber"
                         type="text"
                         placeholder="e.g. 12345-NMC"
                         value={licenseNumber}
@@ -563,8 +590,8 @@ function DoctorRegister() {
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Registration Council *</label>
-                      <input
+                      <label className={labelCls} htmlFor="doctor-registrationCouncil">Registration Council *</label>
+                      <input id="doctor-registrationCouncil" name="registrationCouncil"
                         type="text"
                         placeholder="e.g. National Medical Commission"
                         value={registrationCouncil}
@@ -575,8 +602,8 @@ function DoctorRegister() {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Qualification *</label>
-                      <input
+                      <label className={labelCls} htmlFor="doctor-qualification">Qualification *</label>
+                      <input id="doctor-qualification" name="qualification"
                         type="text"
                         placeholder="e.g. MBBS, MD"
                         value={qualification}
@@ -585,8 +612,8 @@ function DoctorRegister() {
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Clinical Experience (Years) *</label>
-                      <input
+                      <label className={labelCls} htmlFor="doctor-yearsOfExperience">Clinical Experience (Years) *</label>
+                      <input id="doctor-yearsOfExperience" name="yearsOfExperience"
                         type="number"
                         min="0"
                         placeholder="Years of practice"
@@ -598,8 +625,8 @@ function DoctorRegister() {
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Primary Specialization *</label>
-                      <input
+                      <label className={labelCls} htmlFor="doctor-specialization">Primary Specialization *</label>
+                      <input id="doctor-specialization" name="specialization"
                         type="text"
                         placeholder="e.g. Cardiology"
                         value={specialization}
@@ -608,8 +635,8 @@ function DoctorRegister() {
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Secondary Specialization (Optional)</label>
-                      <input
+                      <label className={labelCls} htmlFor="doctor-secondarySpecialization">Secondary Specialization (Optional)</label>
+                      <input id="doctor-secondarySpecialization" name="secondarySpecialization"
                         type="text"
                         placeholder="e.g. Electro-physiology"
                         value={secondarySpecialization}
@@ -619,8 +646,8 @@ function DoctorRegister() {
                     </div>
                   </div>
                   <div>
-                    <label className={labelCls}>Languages Spoken</label>
-                    <input
+                    <label className={labelCls} htmlFor="doctor-languagesSpoken">Languages Spoken</label>
+                    <input id="doctor-languagesSpoken" name="languagesSpoken"
                       type="text"
                       placeholder="e.g. English, Hindi, Telugu"
                       value={languagesSpoken}
@@ -635,19 +662,23 @@ function DoctorRegister() {
               {step === 3 && (
                 <div className="space-y-4">
                   <div>
-                    <label className={labelCls}>Practice Category</label>
-                    <select value={practiceType} onChange={(e) => setPracticeType(e.target.value)} className={selectCls}>
-                      <option value="Hospital / Healthcare Organization">Hospital Affiliated</option>
+                    <label className={labelCls} htmlFor="doctor-practiceType">Practice Category</label>
+                    <select id="doctor-practiceType" name="practiceType" value={practiceType} onChange={(e) => setPracticeType(e.target.value)} className={selectCls}>
+                      <option value="Hospital / Healthcare Organization">Hospital Affiliated (Optional Lookup)</option>
+                      <option value="Independent Doctor">Independent Doctor (No Hospital Affiliation Yet)</option>
                       <option value="Independent Clinic">Independent Clinic / Private Practice</option>
                       <option value="Telemedicine Only">Telemedicine Only</option>
                       <option value="Hybrid">Hybrid Practice (Hospital & Clinic)</option>
                     </select>
+                    <p className="mt-1.5 text-[11px] text-slate-500 font-medium">
+                      You can register independently without a hospital affiliation. Verified hospitals can invite and affiliate you anytime using your registered email.
+                    </p>
                   </div>
 
                   {(practiceType === "Hospital / Healthcare Organization" || practiceType === "Hybrid") && (
                     <div className="space-y-2">
-                      <label className={labelCls}>Search Hospital Affiliation</label>
-                      <input
+                      <label className={labelCls} htmlFor="doctor-hospitalSearch">Search Hospital Affiliation (Optional)</label>
+                      <input id="doctor-hospitalSearch" name="hospitalSearch"
                         type="text"
                         placeholder="Type registered hospital name to search"
                         value={hospitalSearch}
@@ -688,8 +719,8 @@ function DoctorRegister() {
                     <div className="space-y-3">
                       <div className="grid grid-cols-2 gap-4">
                         <div>
-                          <label className={labelCls}>Clinic Name</label>
-                          <input
+                          <label className={labelCls} htmlFor="doctor-clinicName">Clinic Name</label>
+                          <input id="doctor-clinicName" name="clinicName"
                             type="text"
                             placeholder="e.g. Apex Health Clinic"
                             value={clinicName}
@@ -698,8 +729,8 @@ function DoctorRegister() {
                           />
                         </div>
                         <div>
-                          <label className={labelCls}>Clinic PIN Code *</label>
-                          <input
+                          <label className={labelCls} htmlFor="doctor-clinicPinCode">Clinic PIN Code *</label>
+                          <input id="doctor-clinicPinCode" name="clinicPinCode" autoComplete="postal-code"
                             type="text"
                             maxLength={6}
                             placeholder="6-digit PIN"
@@ -720,8 +751,8 @@ function DoctorRegister() {
                       )}
 
                       <div>
-                        <label className={labelCls}>Clinic Address *</label>
-                        <input
+                        <label className={labelCls} htmlFor="doctor-clinicAddress">Clinic Address *</label>
+                        <input id="doctor-clinicAddress" name="clinicAddress" autoComplete="street-address"
                           type="text"
                           placeholder="Complete clinic address"
                           value={clinicAddress}
@@ -731,8 +762,8 @@ function DoctorRegister() {
                       </div>
 
                       <div>
-                        <label className={labelCls}>Consultation Mode</label>
-                        <select value={consultationModes} onChange={(e) => setConsultationModes(e.target.value)} className={selectCls}>
+                        <label className={labelCls} htmlFor="doctor-consultationModes">Consultation Mode</label>
+                        <select id="doctor-consultationModes" name="consultationModes" value={consultationModes} onChange={(e) => setConsultationModes(e.target.value)} className={selectCls}>
                           <option value="In-person">In-person Only</option>
                           <option value="Online">Online / Teleconsultation</option>
                           <option value="Both">Both (Hybrid)</option>
@@ -780,8 +811,7 @@ function DoctorRegister() {
 
                 {step < STEPS.length ? (
                   <button
-                    type="button"
-                    onClick={goNext}
+                    type="submit"
                     className="px-8 py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-colors shadow-sm"
                   >
                     Next →
@@ -805,27 +835,33 @@ function DoctorRegister() {
               <div className="text-center">
                 <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">Verify Your Email Address</h2>
                 <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-                  We've sent a 6-digit One-Time Password (OTP) to your official email: <span className="font-bold text-slate-800">{email}</span>.
+                  {emailSent ? "A verification code was sent to " : "Verify the email address for your saved application: "} <span className="font-bold text-slate-800">{email}</span>.
                   Please check your inbox and enter the code below.
                 </p>
               </div>
 
+              {otpInfo && (
+                <div role="status" className="p-4 bg-sky-50 border border-sky-200 text-sky-900 text-xs font-semibold rounded-xl">
+                  {otpInfo}
+                </div>
+              )}
+
               {otpError && (
-                <div className="p-4 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl">
+                <div role="alert" className="p-4 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl">
                   {otpError}
                 </div>
               )}
 
               {otpSuccess && (
-                <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-xl">
+                <div role="status" className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-xl">
                   {otpSuccess}
                 </div>
               )}
 
-              <form onSubmit={handleVerifyOtp} className="space-y-4">
+              <form method="post" onSubmit={handleVerifyOtp} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">6-Digit OTP Code</label>
-                  <input
+                  <label className="block text-xs font-bold text-slate-700 mb-1" htmlFor="doctor-verification-code">6-Digit OTP Code</label>
+                  <input id="doctor-verification-code" name="otp" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}"
                     type="text"
                     maxLength={6}
                     required
@@ -838,12 +874,27 @@ function DoctorRegister() {
 
                 <button
                   type="submit"
-                  disabled={otpVerifying || otpCode.length !== 6}
+                  disabled={otpVerifying}
                   className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm text-sm transition-colors disabled:opacity-50"
                 >
                   {otpVerifying ? "Verifying..." : "Verify Code"}
                 </button>
               </form>
+                <VerificationEmailCorrection email={email} role="doctor" onCorrected={(result) => {
+                  setEmail(result.email);
+                  setOtpCode("");
+                  setOtpInfo("");
+                  const accepted = result.email_sent === true;
+                  setEmailSent(accepted);
+                  if (accepted) {
+                    setOtpError("");
+                    setOtpSuccess("A verification code was sent to your updated email.");
+                  } else {
+                    setOtpSuccess("");
+                    setOtpError(result.email_error || "Email updated, but the verification code could not be delivered.");
+                  }
+                  setResendCountdown(accepted ? 60 : result.retry_after || 0);
+                }} />
 
               <div className="text-center text-xs">
                 {resendCountdown > 0 ? (
@@ -852,9 +903,10 @@ function DoctorRegister() {
                   <button
                     type="button"
                     onClick={handleResendOtp}
-                    className="text-emerald-700 font-bold hover:underline"
+                    disabled={resendingOtp}
+                    className="text-emerald-700 font-bold hover:underline disabled:opacity-50"
                   >
-                    Resend Verification Email OTP
+                    {resendingOtp ? "Sending verification code..." : "Resend Verification Email OTP"}
                   </button>
                 )}
               </div>
@@ -870,7 +922,7 @@ function DoctorRegister() {
               <div className="space-y-2">
                 <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">Registration Under Review</h2>
                 <p className="text-xs text-slate-500 leading-relaxed max-w-md mx-auto">
-                  Thank you! Your official email <span className="font-bold text-slate-800">{email}</span> has been verified.
+                  {inviteToken ? "Your hospital invitation has been accepted." : <>Your official email <span className="font-bold text-slate-800">{email}</span> has been verified.</>}
                 </p>
                 <p className="text-xs text-slate-600 leading-relaxed max-w-md mx-auto pt-2">
                   Your registration is currently under review by our administration. Once approved, you will receive an email notification and be able to sign in.

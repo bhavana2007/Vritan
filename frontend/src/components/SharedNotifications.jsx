@@ -82,7 +82,7 @@ function SharedNotifications() {
             <p>You'll receive updates here for appointments and records.</p>
           </div>
         ) : (
-          notificationsList.map((notification) => {
+          notificationsList.map((notification, index) => {
             if (!notification) return null;
             const notifDate = notification.created_at ? new Date(notification.created_at) : null;
             const dateStr = notifDate && !Number.isNaN(notifDate.getTime())
@@ -90,7 +90,7 @@ function SharedNotifications() {
               : "Just now";
             return (
               <div
-                key={notification.id || Math.random()}
+                key={notification.id ?? `unidentified-${index}`}
                 className={`p-6 transition-colors flex gap-4 ${notification.is_read ? "bg-white hover:bg-slate-50" : "bg-blue-50/50 hover:bg-blue-50"
                   }`}
               >

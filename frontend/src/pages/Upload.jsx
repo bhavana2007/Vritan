@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 
 import { API_BASE, parseFastApiDetail } from "../api";
+import { describeManualReview } from "../api/records";
 import { useAuth } from "../hooks/useAuth";
 
 function StructuredUploadSummary({ record }) {
@@ -21,16 +22,20 @@ function StructuredUploadSummary({ record }) {
         </div>
         {record.detected_medicines?.length ? (
           <div>
-            <p className="med-detail-label">Medicines, Dosage, Duration</p>
+            <p className="med-detail-label">Extracted Medicines</p>
             <div className="mt-2 grid grid-cols-1 gap-2">
               {record.detected_medicines.map((medicine, index) => (
                 <div key={`medicine-${index}`} className="med-mini-card">
-                  <p className="font-semibold text-teal-800">{medicine.name}</p>
-                  <p className="text-sm med-muted">
-                    Dosage: {medicine.dosage || "Not detected"}
-                  </p>
-                  <p className="text-sm med-muted">
-                    Duration: {medicine.duration || "Not detected"}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-semibold text-teal-800">{medicine.name}</p>
+                    {medicine.relationship_type === "alternative_option" && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[11px] font-bold">
+                        OR Alternative
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs med-muted">
+                    Strength: {medicine.strength || medicine.dosage || "Requires review"} · Route: {medicine.route || "Missing"} · Freq: {medicine.frequency || "Missing"} · Duration: {medicine.duration || "Missing"}
                   </p>
                 </div>
               ))}
@@ -139,12 +144,64 @@ function UploadTimeline({ currentStepIndex, isUploading, isFailed }) {
   );
 }
 
+function getUploadErrorPresentation(status, message) {
+  const lower = String(message || "").toLowerCase();
+  const isNonMedicalRejection = status === 422 && (
+    lower.includes("does not appear to be a medical") ||
+    lower.includes("not_medical") ||
+    lower.includes("non-medical")
+  );
+  if (status === 401 || status === 403) {
+    return {
+      title: "Authentication or Permission Failure",
+      summary: message || "Your session has expired or you do not have permission to upload to this profile. Please sign in again.",
+      showMedicalChecklist: false,
+    };
+  }
+  if (status === 413) {
+    return {
+      title: "File Size Exceeded",
+      summary: message || "The selected file exceeds the 10 MB size or 40 MP dimension limit.",
+      showMedicalChecklist: false,
+    };
+  }
+  if (status === 415) {
+    const isMismatch = lower.includes("mismatch");
+    return {
+      title: isMismatch ? "File Extension Mismatch" : "Unsupported File Format",
+      summary: message || "Please upload a valid JPG, JPEG, PNG, WebP, or PDF file.",
+      showMedicalChecklist: false,
+    };
+  }
+  if (isNonMedicalRejection) {
+    return {
+      title: "Document Verification Failed",
+      summary: "The uploaded document was not recognized as a valid medical record. Processing may have stopped due to:",
+      showMedicalChecklist: true,
+    };
+  }
+  if (status === 422) {
+    return {
+      title: "Corrupted or Unreadable File",
+      summary: message || "This file appears empty, damaged, or password-protected. Export it again and retry.",
+      showMedicalChecklist: false,
+    };
+  }
+  return {
+    title: "Upload Interrupted",
+    summary: message || "An unexpected error occurred during upload. Please try again or save without extraction.",
+    showMedicalChecklist: false,
+  };
+}
+
 function Upload() {
   const { type } = useParams();
-  const { token } = useAuth();
+  const { token, activeProfileId } = useAuth();
   const navigate = useNavigate();
   const [file, setFile] = useState(null);
   const [notes, setNotes] = useState("");
+  const [saveWithoutExtraction, setSaveWithoutExtraction] = useState(false);
+  const [deidentifiedAttestation, setDeidentifiedAttestation] = useState(false);
   const [message, setMessage] = useState("");
   const [errorMessage, setErrorMessage] = useState("");
   const [errorStatus, setErrorStatus] = useState(null);
@@ -185,6 +242,8 @@ function Upload() {
     const formData = new FormData();
     formData.append("record_type", normalizedType);
     formData.append("notes", notes);
+    formData.append("save_without_extraction", String(saveWithoutExtraction));
+    formData.append("deidentified_attestation", String(deidentifiedAttestation));
     formData.append("file", file);
 
     setUploading(true);
@@ -199,9 +258,12 @@ function Upload() {
     }, 1800);
 
     try {
+      const headers = { Authorization: `Bearer ${token}` };
+      if (activeProfileId) headers["X-Patient-Profile-ID"] = String(activeProfileId);
+      if (window.crypto?.randomUUID) headers["Idempotency-Key"] = window.crypto.randomUUID();
       const response = await fetch(`${API_BASE}/records/upload`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+        headers,
         body: formData,
       });
       const data = await response.json().catch(() => ({}));
@@ -216,8 +278,13 @@ function Upload() {
       setCurrentStepIndex(5);
       setFile(null);
       setNotes("");
+      setSaveWithoutExtraction(false);
       setUploadedRecord(data);
-      setMessage(`${formattedType} uploaded successfully with OCR analysis.`);
+      setMessage(
+        data.ai_status === "MANUAL_REVIEW_REQUIRED" || data.ai_status === "AI_PROVIDER_UNAVAILABLE" || data.ai_status === "AI_PARSE_ERROR"
+          ? describeManualReview(data)
+          : `${formattedType} uploaded successfully with OCR analysis.`
+      );
     } catch (error) {
       clearInterval(timer);
       setErrorStatus(error.status || null);
@@ -239,7 +306,7 @@ function Upload() {
             Choose Image/PDF
             <input
               type="file"
-              accept="image/*,.pdf"
+              accept=".jpg,.jpeg,.png,.webp,.pdf"
               onChange={handleFileChange}
               disabled={uploading}
               className="sr-only"
@@ -254,6 +321,31 @@ function Upload() {
             disabled={uploading}
             className="med-input text-left"
           />
+
+          <label className="flex items-center gap-2 text-xs text-slate-600 text-left">
+            <input
+              type="checkbox"
+              checked={saveWithoutExtraction}
+              onChange={(e) => setSaveWithoutExtraction(e.target.checked)}
+              disabled={uploading}
+            />
+            Save original for manual review without AI/OCR extraction
+          </label>
+
+          {!saveWithoutExtraction && (
+            <label className="flex items-start gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-left cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deidentifiedAttestation}
+                onChange={(e) => setDeidentifiedAttestation(e.target.checked)}
+                disabled={uploading}
+                className="mt-0.5"
+              />
+              <span>
+                I confirm this document is synthetic or de-identified and approve transmitting it to external OCR & Gemini AI processing in staging.
+              </span>
+            </label>
+          )}
 
           {file && (
             <div className="p-4 border border-slate-200 bg-white rounded-xl text-left shadow-sm relative">
@@ -327,7 +419,9 @@ function Upload() {
 
         {uploadedRecord && <StructuredUploadSummary record={uploadedRecord} />}
 
-        {errorMessage && (
+        {errorMessage && (() => {
+          const presentation = getUploadErrorPresentation(errorStatus, errorMessage);
+          return (
           <div className="mt-6 p-5 border border-rose-200 bg-rose-50/50 rounded-xl text-left shadow-sm animate-fade-in animate-duration-300">
             <div className="flex gap-3">
               <div className="text-rose-600 flex-shrink-0 mt-0.5">
@@ -337,18 +431,14 @@ function Upload() {
               </div>
               <div className="flex-1">
                 <h3 className="text-base font-bold text-rose-900 leading-none">
-                  {errorStatus === 422 ? "Document Verification Failed" : "Secure Upload Interrupted"}
+                  {presentation.title}
                 </h3>
 
                 <p className="mt-2 text-sm text-slate-650 leading-relaxed text-slate-600">
-                  {errorStatus === 422 ? (
-                    "The uploaded document was not recognized as a valid medical record. Our secure archiving pipeline validates files to ensure safety and clinical readability. Processing may have stopped due to:"
-                  ) : (
-                    errorMessage || "An unexpected error occurred during document ingestion. Please check your file details and try again."
-                  )}
+                  {presentation.summary}
                 </p>
 
-                {errorStatus === 422 && (
+                {presentation.showMedicalChecklist && (
                   <ul className="mt-3 space-y-1.5 text-xs text-rose-800 font-medium">
                     <li className="flex items-start gap-2">
                       <span className="text-rose-600 mt-0.5">•</span>
@@ -414,7 +504,8 @@ function Upload() {
               </div>
             </div>
           </div>
-        )}
+          );
+        })()}
       </div>
     </div>
   );

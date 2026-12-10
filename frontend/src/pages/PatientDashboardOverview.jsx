@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../hooks/useAuth";
 import { usePatientProfile } from "../context/PatientProfileContext";
 import { useNotifications } from "../context/NotificationContext";
 import { patientApi } from "../api/patient";
+import LocationActions from "../components/LocationActions";
 
 function maskPhone(phone) {
   if (!phone) return "";
@@ -26,7 +27,7 @@ function formatDateTime(value) {
 
 function PatientDashboardOverview() {
   const { user, activeProfile } = useAuth();
-  const { profile, dashboardSummary, loading: profileLoading, error: profileError, refreshProfile } = usePatientProfile();
+  const { profile, dashboardSummary, refreshProfile } = usePatientProfile();
   const { unreadCount, notifications, fetchNotifications } = useNotifications();
 
   const [accessRequests, setAccessRequests] = useState([]);
@@ -34,28 +35,53 @@ function PatientDashboardOverview() {
   const [requestsError, setRequestsError] = useState("");
   const [consentMessage, setConsentMessage] = useState("");
   const [respondingRequestId, setRespondingRequestId] = useState(null);
+  const requestRef = useRef(null);
+  const decisionRef = useRef(null);
+  const feedbackTimer = useRef(null);
+  const profileId = activeProfile?.id;
 
   // Use resolved active profile fallback mapping
   const activeName = activeProfile?.full_name || profile?.full_name || user?.name || "Patient Record";
   const activeMobile = activeProfile?.mobile || user?.mobile || profile?.mobile || "";
 
   const fetchAccessRequests = useCallback(async () => {
+    if (requestRef.current || decisionRef.current) return;
+    const request = new AbortController();
+    requestRef.current = request;
     try {
-      // Don't set loading state on polling to prevent UI flicker
-      if (accessRequests.length === 0) setRequestsLoading(true);
-      setRequestsError("");
-      const data = await patientApi.getAccessRequests();
-      setAccessRequests(data || []);
+      const data = await patientApi.getAccessRequests(request.signal);
+      if (!request.signal.aborted) {
+        setAccessRequests(data || []);
+        setRequestsError("");
+      }
     } catch (error) {
-      setRequestsError(error instanceof Error ? error.message : "Unable to sync doctor access requests.");
+      if (!request.signal.aborted) {
+        setRequestsError(error instanceof Error ? error.message : "Unable to sync doctor access requests.");
+      }
     } finally {
-      setRequestsLoading(false);
+      if (requestRef.current === request) {
+        requestRef.current = null;
+        setRequestsLoading(false);
+      }
     }
-  }, [accessRequests.length]);
+  }, []);
 
   useEffect(() => {
+    setAccessRequests([]);
+    setRequestsError("");
+    setRequestsLoading(true);
+    setConsentMessage("");
+    setRespondingRequestId(null);
     fetchAccessRequests();
-    
+    return () => {
+      requestRef.current?.abort();
+      requestRef.current = null;
+      decisionRef.current = null;
+      clearTimeout(feedbackTimer.current);
+    };
+  }, [profileId, fetchAccessRequests]);
+
+  useEffect(() => {
     // Phase 16: Real-time Polling every 5 seconds
     const interval = setInterval(() => {
       fetchAccessRequests();
@@ -67,21 +93,37 @@ function PatientDashboardOverview() {
   }, [fetchAccessRequests, refreshProfile, fetchNotifications]);
 
   const handleRequestResponse = async (id, decision) => {
+    if (decisionRef.current) return;
+    const action = {};
+    decisionRef.current = action;
+    requestRef.current?.abort();
+    requestRef.current = null;
+    clearTimeout(feedbackTimer.current);
     try {
       setRespondingRequestId(id);
       setConsentMessage("");
       await patientApi.respondAccessRequest(id, decision);
-      setConsentMessage(`Request successfully ${decision}d.`);
-      await fetchAccessRequests();
-      setTimeout(() => setConsentMessage(""), 3000);
+      if (decisionRef.current !== action) return;
+      setAccessRequests((current) => current.map((request) => request.id === id
+        ? { ...request, status: { approve: "approved", deny: "denied", revoke: "revoked" }[decision] }
+        : request));
+      setConsentMessage({ approve: "Access approved.", deny: "Request denied.", revoke: "Access revoked." }[decision]);
+      feedbackTimer.current = setTimeout(() => setConsentMessage(""), 3000);
     } catch (error) {
-      setConsentMessage(error instanceof Error ? error.message : `Failed to ${decision} request.`);
+      if (decisionRef.current === action) {
+        setConsentMessage(error instanceof Error ? error.message : `Failed to ${decision} request.`);
+      }
     } finally {
-      setRespondingRequestId(null);
+      if (decisionRef.current === action) {
+        decisionRef.current = null;
+        setRespondingRequestId(null);
+        fetchAccessRequests();
+      }
     }
   };
 
   const pendingRequests = accessRequests.filter((request) => request.status === "pending");
+  const activePermissions = accessRequests.filter((request) => request.status === "approved");
 
   return (
     <div className="max-w-7xl mx-auto space-y-6 animate-fade-in pb-12 font-sans text-slate-800">
@@ -154,9 +196,26 @@ function PatientDashboardOverview() {
                 <p className="text-sm text-slate-600">
                   {dashboardSummary.upcoming_appointment.date || dashboardSummary.upcoming_appointment.scheduled_date} at {dashboardSummary.upcoming_appointment.start_time || dashboardSummary.upcoming_appointment.scheduled_time}
                 </p>
+                {dashboardSummary.upcoming_appointment.hospital_name && (
+                  <p className="text-xs font-medium text-slate-600">
+                    {dashboardSummary.upcoming_appointment.hospital_name}
+                    {dashboardSummary.upcoming_appointment.branch_name ? ` · ${dashboardSummary.upcoming_appointment.branch_name}` : ""}
+                  </p>
+                )}
                 <span className="inline-block px-2 py-0.5 bg-emerald-100 text-emerald-800 text-xs font-medium rounded">
                   {dashboardSummary.upcoming_appointment.status || "Confirmed"}
                 </span>
+                {dashboardSummary.upcoming_appointment.location && (
+                  <div className="pt-2 border-t border-slate-200/70">
+                    <LocationActions
+                      location={dashboardSummary.upcoming_appointment.location}
+                      title={dashboardSummary.upcoming_appointment.hospital_name || "Consultation Location"}
+                      compact
+                      disabledNavigation={dashboardSummary.upcoming_appointment.location_change_status === "PENDING_CONFIRMATION"}
+                      disabledReason="Consultation location changed — open Appointments to confirm before navigating."
+                    />
+                  </div>
+                )}
               </div>
             ) : (
               <div className="p-4 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-center">
@@ -259,7 +318,7 @@ function PatientDashboardOverview() {
               </div>
             ) : pendingRequests.length === 0 ? (
               <div className="p-6 bg-slate-50 border border-slate-200 rounded-xl text-center text-sm text-slate-500">
-                No active clinician consent requests found.
+                No pending access requests.
               </div>
             ) : (
               <div className="space-y-4">
@@ -290,6 +349,22 @@ function PatientDashboardOverview() {
                 ))}
               </div>
             )}
+            <h4 className="mt-6 mb-3 font-semibold text-slate-900">Active permissions</h4>
+            {activePermissions.length === 0 && <p className="text-sm text-slate-500">No active permissions.</p>}
+            {activePermissions.map((permission) => (
+              <div key={permission.id} className="mb-2 flex items-center justify-between gap-3 rounded-xl border border-slate-200 p-4">
+                <div>
+                  <p className="font-semibold text-slate-900">{permission.doctor_name || "Doctor"}</p>
+                  <p className="text-sm text-slate-600">{permission.hospital || "Healthcare provider"}</p>
+                  <p className="text-xs text-slate-500">Expires {formatDateTime(permission.expires_at)}</p>
+                </div>
+                <button type="button" onClick={() => handleRequestResponse(permission.id, "revoke")}
+                  disabled={respondingRequestId === permission.id}
+                  className="rounded-lg border border-rose-300 px-4 py-2 text-sm font-semibold text-rose-700 disabled:opacity-50">
+                  Revoke access
+                </button>
+              </div>
+            ))}
         </section>
 
         <section className="bg-white border border-slate-200 rounded-2xl shadow-sm p-6">
@@ -308,8 +383,8 @@ function PatientDashboardOverview() {
             const notificationsList = Array.isArray(notifications) ? notifications : [];
             return notificationsList.length > 0 ? (
               <div className="space-y-3">
-                {notificationsList.slice(0, 3).map((notif) => (
-                  <div key={notif.id || notif.notification_uid || Math.random()} className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs">
+                {notificationsList.slice(0, 3).map((notif, index) => (
+                  <div key={notif.id || notif.notification_uid || index} className="p-3 bg-slate-50 rounded-xl border border-slate-100 text-xs">
                     <p className="font-bold text-slate-800">{notif.title || "Notification"}</p>
                     <p className="text-slate-600 line-clamp-2 mt-0.5">{notif.message || ""}</p>
                   </div>

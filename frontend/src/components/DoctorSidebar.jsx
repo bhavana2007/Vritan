@@ -1,5 +1,6 @@
+import PrivateAvatar from "./PrivateAvatar";
 import { useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import NotificationBell from "./NotificationBell";
 
@@ -63,6 +64,7 @@ function DoctorSidebar({ currentPage }) {
             </button>
           );
         })}
+        <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">Account and workspaces</Link>
       </nav>
 
       {/* User Profile Footer */}
@@ -70,7 +72,7 @@ function DoctorSidebar({ currentPage }) {
         <div className="flex items-center gap-3 mb-3 px-2">
           <div className="w-10 h-10 rounded-full bg-blue-50 flex items-center justify-center text-blue-700 font-bold overflow-hidden border border-blue-200">
             {user?.profile_image_url ? (
-              <img src={`${import.meta.env.VITE_API_URL || "http://localhost:8000"}${user.profile_image_url}`} alt="Profile" className="w-full h-full object-cover" />
+              <PrivateAvatar src={user.profile_image_url} alt="Profile" className="w-full h-full object-cover" />
             ) : (
               doctorDisplayName.charAt(0).toUpperCase()
             )}

@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import { prescriptionsApi } from "../api/prescriptions";
 import LoadingSkeleton from "../components/LoadingSkeleton";
+import { useAuth } from "../hooks/useAuth";
 
 function PrescriptionVerificationPublic() {
   const { verificationId } = useParams();
+  const { user } = useAuth();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [authError, setAuthError] = useState(false);
@@ -19,7 +21,6 @@ function PrescriptionVerificationPublic() {
         const result = await prescriptionsApi.verifyQR(verificationId);
         setData(result);
       } catch (err) {
-        console.error(err);
         if (err.status === 401 || err.status === 403) {
           setAuthError(true);
         } else {
@@ -94,7 +95,7 @@ function PrescriptionVerificationPublic() {
   }
 
   const isInvalid = !data.valid;
-  const statusLabel = data.status === "revoked" ? "Revoked" : data.status === "expired" ? "Expired" : "Invalid";
+  const statusLabel = { revoked: "Revoked", expired: "Expired", used: "Already dispensed", inactive: "Inactive" }[data.status] || "Invalid";
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-4 select-none">
@@ -110,7 +111,7 @@ function PrescriptionVerificationPublic() {
             </div>
             <h2 className="text-lg font-bold text-red-900">Verification Inactive ({statusLabel})</h2>
             <p className="text-xs text-red-700 mt-1 leading-relaxed">
-              This prescription verification code was revoked or has expired. Pharmacies are instructed not to dispense medication based on this scannable token.
+              This verification code cannot be used to dispense medicines.
             </p>
           </div>
         ) : (
@@ -120,10 +121,24 @@ function PrescriptionVerificationPublic() {
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
               </svg>
             </div>
-            <h2 className="text-lg font-bold text-emerald-900">Prescription Authenticated & Valid</h2>
+            <h2 className="text-lg font-bold text-emerald-900">
+              {data.dispensable
+                ? "Prescription verified for dispensing"
+                : data.verification_tier === "patient_confirmed_not_doctor_approved"
+                ? "Document Sharing Only — Patient-Confirmed (Not Doctor-Approved)"
+                : "Document Sharing Only — Requires Clinical Verification"}
+            </h2>
             <p className="text-xs text-emerald-700 mt-1 leading-relaxed">
-              Protected by Vritan secure cryptographic records verification. Hand over matching clinical authorization to complete dispensing.
+              {data.dispensable
+                ? "Open the pharmacy queue to check stock and confirm dispensing."
+                : "This uploaded prescription QR is for document sharing only and does NOT authorize pharmacy dispensing."}
             </p>
+            {data.dispensable && user?.role === "pharmacist" && (
+              <Link to="/pharmacy/dashboard" state={{ verificationToken: verificationId }}
+                className="mt-3 inline-block rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white">
+                Open pharmacy queue
+              </Link>
+            )}
           </div>
         )}
 
@@ -144,9 +159,11 @@ function PrescriptionVerificationPublic() {
                 <span className="text-sm font-bold text-slate-800 mt-1 block font-mono">{data.prescription_reference}</span>
               </div>
               <div>
-                <span className="text-xs text-slate-400 font-bold tracking-wider uppercase block">Issue Date</span>
+                <span className="text-xs text-slate-400 font-bold tracking-wider uppercase block">Prescription Issue Date</span>
                 <span className="text-sm font-bold text-slate-800 mt-1 block">
-                  {data.issued_at ? new Date(data.issued_at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" }) : "N/A"}
+                  {data.issued_at
+                    ? new Date(data.issued_at).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })
+                    : "Prescription date requires review."}
                 </span>
               </div>
             </div>

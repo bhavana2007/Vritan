@@ -1,80 +1,116 @@
-import React, { useState } from 'react';
-import LabSidebar from '../components/LabSidebar';
+import { useEffect, useRef, useState } from "react";
+import { diagnosticsApi, diagnosticStatuses } from "../api/diagnostics";
+import { DiagnosticOrderCard } from "../components/DiagnosticOrders";
+import { LaboratoryAffiliations } from "../components/LabAffiliations";
+import { LabResults } from "../components/StructuredResults";
+import LabSidebar from "../components/LabSidebar";
 
-const LabKanbanCard = ({ order, onClick }) => (
-    <div 
-        onClick={() => onClick && onClick(order)}
-        className="bg-white p-4 rounded-xl shadow-sm border border-slate-200 cursor-pointer hover:border-teal-400 hover:shadow-md transition-all mb-3 relative"
-    >
-        {order.priority === 'STAT' && (
-            <div className="absolute top-0 right-0 bg-red-500 text-white text-[10px] font-bold px-2 py-0.5 rounded-bl-lg animate-pulse">
-                STAT
-            </div>
+const button = "rounded bg-teal-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50";
+
+export default function LabQueue() {
+  const [queue, setQueue] = useState(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [reload, setReload] = useState(0);
+  const inFlight = useRef(false);
+
+  useEffect(() => {
+    let current = true;
+    diagnosticsApi.queue()
+      .then((result) => { if (current) setQueue(result); })
+      .catch((err) => { if (current) setError(err.message); });
+    return () => { current = false; };
+  }, [reload]);
+
+  async function run(action) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await action();
+      setQueue(await diagnosticsApi.queue());
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+      inFlight.current = false;
+    }
+  }
+
+  function refresh() {
+    setError("");
+    setReload((current) => current + 1);
+  }
+
+  function transition(orderId, status, sampleType) {
+    return run(() => diagnosticsApi.status(orderId, { status, sample_type: sampleType }));
+  }
+
+  const visible = queue?.items.filter((order) => !filter || order.status === filter);
+
+  return (
+    <div className="min-h-screen bg-slate-50">
+      <LabSidebar currentPage="queue" />
+      <main className="ml-64 space-y-5 p-6">
+        <header className="flex items-center justify-between">
+          <h1 className="text-2xl font-bold text-slate-900">Diagnostic order queue</h1>
+          <button className="rounded border px-3 py-2 text-sm" type="button" onClick={refresh} disabled={busy}>Refresh</button>
+        </header>
+        <LaboratoryAffiliations />
+        {error && <p role="alert" className="rounded bg-red-50 p-3 text-red-800">{error}</p>}
+        {!queue && !error && <p role="status">Loading diagnostic orders…</p>}
+        {queue && (
+          <div className="flex flex-wrap gap-2" aria-label="Order statuses">
+            {["", ...diagnosticStatuses].map((status) => (
+              <button key={status} type="button" aria-pressed={filter === status} onClick={() => setFilter(status)}
+                className="rounded border border-slate-300 bg-white px-3 py-2 text-sm aria-pressed:border-teal-700 aria-pressed:bg-teal-50">
+                {status || "All"} ({status ? queue.counts[status] || 0 : queue.items.length})
+              </button>
+            ))}
+          </div>
         )}
-        <div className="flex justify-between items-start mb-2">
-            <span className="font-mono text-xs font-bold text-slate-500">{order.id}</span>
-            <span className="text-xs font-medium text-slate-400">{order.time}</span>
-        </div>
-        <h4 className="font-bold text-slate-800 text-sm mb-1">{order.patient}</h4>
-        <p className="text-xs text-slate-500 mb-3">Ref: Dr. {order.doctor}</p>
-        
-        <div className="flex gap-2 text-[10px] font-bold uppercase tracking-wider">
-            <span className="bg-slate-100 text-slate-600 px-2 py-1 rounded">{order.tests.length} Tests</span>
-            {order.status === 'Ordered' && <span className="bg-blue-50 text-blue-600 px-2 py-1 rounded">Collect</span>}
-        </div>
+        {visible?.length === 0 && <p className="text-slate-600">No diagnostic orders in this view.</p>}
+        {visible?.map((order) => (
+          <DiagnosticOrderCard key={order.order_uid} order={order} showClinicalResults={false}>
+            {order.status === "Ordered" && (
+              <div className="flex gap-2">
+                <button className={button} type="button" disabled={busy} onClick={() => transition(order.order_uid, "Accepted")}>Accept order</button>
+                <button className="rounded border px-3 py-2 text-sm" type="button" disabled={busy} onClick={() => transition(order.order_uid, "Rejected")}>Reject order</button>
+              </div>
+            )}
+            {order.status === "Accepted" && (
+              <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+                event.preventDefault();
+                const sample = new FormData(event.currentTarget).get("sample");
+                transition(order.order_uid, "Collected", sample);
+              }}>
+                <label className="grid gap-1 text-sm">Sample type
+                  <input className="rounded border p-2" name="sample" maxLength={100} required />
+                </label>
+                <button className={button} disabled={busy}>Record collection</button>
+              </form>
+            )}
+            {order.status === "Collected" && (
+              <button className={button} type="button" disabled={busy} onClick={() => transition(order.order_uid, "Processing")}>Start processing</button>
+            )}
+            {order.status === "Processing" && (
+              <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => {
+                event.preventDefault();
+                const report = new FormData(event.currentTarget);
+                run(() => diagnosticsApi.upload(order.order_uid, report));
+              }}>
+                <label className="grid gap-1 text-sm">Completed report
+                  <input name="file" type="file" accept=".pdf,.jpg,.jpeg,.png" required />
+                </label>
+                <button className={button} disabled={busy}>{busy ? "Saving…" : "Upload completed report"}</button>
+              </form>
+            )}
+            {order.status === "Completed" && <LabResults orderId={order.order_uid} />}
+          </DiagnosticOrderCard>
+        ))}
+      </main>
     </div>
-);
-
-const LabQueue = () => {
-    // Mock Data
-    const columns = ['Ordered', 'Collection Pending', 'Processing', 'Verification Pending', 'Completed'];
-    const mockOrders = [
-        { id: 'LAB-101', patient: 'John Doe', doctor: 'Sarah Connor', time: '09:00 AM', status: 'Ordered', priority: 'Routine', tests: ['Lipid Profile', 'CBC'] },
-        { id: 'LAB-102', patient: 'Jane Smith', doctor: 'John Smith', time: '09:30 AM', status: 'Processing', priority: 'STAT', tests: ['Troponin'] },
-        { id: 'LAB-103', patient: 'Robert Brown', doctor: 'Sarah Connor', time: '10:00 AM', status: 'Verification Pending', priority: 'Routine', tests: ['HbA1c'] },
-        { id: 'LAB-104', patient: 'Alice Johnson', doctor: 'John Smith', time: '08:00 AM', status: 'Completed', priority: 'Routine', tests: ['Vitamin D'] },
-    ];
-
-    return (
-        <div className="flex h-screen bg-slate-50 font-sans">
-            <LabSidebar currentPage="queue" />
-            
-            <div className="flex-1 flex flex-col overflow-hidden ml-64">
-                <header className="bg-white border-b px-8 py-5 flex justify-between items-center shadow-sm z-10">
-                    <div>
-                        <h1 className="text-2xl font-bold text-slate-800">Processing Queue</h1>
-                        <p className="text-slate-500 text-sm mt-1">Track diagnostic lifecycle from order to delivery.</p>
-                    </div>
-                </header>
-
-                <main className="flex-1 overflow-x-auto p-8">
-                    {/* Kanban Board */}
-                    <div className="flex gap-6 h-[calc(100vh-160px)] min-w-max pb-4">
-                        {columns.map(col => (
-                            <div key={col} className="w-80 flex flex-col bg-slate-100/50 rounded-2xl p-4 border border-slate-200">
-                                <div className="flex justify-between items-center mb-4 px-2">
-                                    <h3 className="font-bold text-slate-700">{col}</h3>
-                                    <span className="bg-slate-200 text-slate-600 text-xs font-bold px-2 py-1 rounded-full">
-                                        {mockOrders.filter(o => o.status === col).length}
-                                    </span>
-                                </div>
-                                <div className="flex-1 overflow-y-auto pr-2">
-                                    {mockOrders.filter(o => o.status === col).map(order => (
-                                        <LabKanbanCard key={order.id} order={order} />
-                                    ))}
-                                    {mockOrders.filter(o => o.status === col).length === 0 && (
-                                        <div className="border-2 border-dashed border-slate-300 rounded-xl h-24 flex items-center justify-center text-slate-400 text-sm font-medium">
-                                            No orders
-                                        </div>
-                                    )}
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-                </main>
-            </div>
-        </div>
-    );
-};
-
-export default LabQueue;
+  );
+}

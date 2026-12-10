@@ -1,10 +1,15 @@
-import React, { useState, useEffect } from "react";
+import PrescriptionQr from "./PrescriptionQr";
+import ExtractionEvidence from "./ExtractionEvidence";
+import MedicineAlternativesPanel from "./MedicineAlternativesPanel";
+import Modal from "./ui/Modal";
+import { useEffect, useState } from "react";
 import { prescriptionsApi } from "../api/prescriptions";
+import { describeManualReview, recordsApi } from "../api/records";
 
 function formatDateLong(value) {
   if (!value) return "";
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
+  if (Number.isNaN(date.getTime())) return String(value);
   return date.toLocaleDateString("en-GB", {
     day: "2-digit",
     month: "short",
@@ -30,7 +35,7 @@ const DOCUMENT_TYPE_INFO = {
   referral_letter: { icon: "✉️", display: "Referral", label: "Letter", color: "bg-sky-50 text-sky-700 border-sky-100" },
   general_medical_report: { icon: "📋", display: "Medical Report", label: "Report", color: "bg-slate-50 text-slate-700 border-slate-100" },
   other_medical_document: { icon: "📁", display: "Other", label: "Doc", color: "bg-slate-50 text-slate-700 border-slate-100" },
-  unknown: { icon: "❓", display: "Unknown", label: "Doc", color: "bg-slate-50 text-slate-700 border-slate-100" }
+  unknown: { icon: "❓", display: "Unknown", label: "Doc", color: "bg-slate-50 text-slate-700 border-slate-100" },
 };
 
 function getDocumentTypeInfo(documentType) {
@@ -56,32 +61,73 @@ function HighlightText({ text, query }) {
   );
 }
 
-// Very compact medicine row for list and modal
+const REL_BADGE = {
+  required: { label: "Required", cls: "bg-slate-100 text-slate-700 border-slate-200" },
+  alternative_option: { label: "OR Option", cls: "bg-indigo-100 text-indigo-800 border-indigo-200" },
+  conditional: { label: "Conditional / SOS", cls: "bg-amber-100 text-amber-800 border-amber-200" },
+  optional: { label: "Optional", cls: "bg-teal-100 text-teal-800 border-teal-200" },
+  uncertain: { label: "Uncertain", cls: "bg-rose-100 text-rose-800 border-rose-200" },
+};
+
+// Structured medicine row showing separate clinical fields & uncertainty
 function CompactMedicineRow({ medicine, searchQuery = "", detailed = false }) {
   const isUnverified = medicine.requires_manual_review === true || medicine.unverified === true || medicine.validation_reason === "manual_review";
   const name = medicine.name || "Unknown Medicine";
-  
-  const infoParts = [];
-  if (medicine.dosage) infoParts.push(medicine.dosage);
-  if (medicine.frequency) infoParts.push(medicine.frequency);
-  if (medicine.duration) infoParts.push(medicine.duration);
-  const infoText = infoParts.join(" | ");
+  const rel = REL_BADGE[medicine.relationship_type] || REL_BADGE.required;
+
+  const strengthText = medicine.strength || medicine.dosage || "";
+  const routeText = medicine.route || "";
+  const freqText = medicine.frequency || "";
+  const durText = medicine.duration || "";
+  const formText = medicine.formulation || medicine.dosage_form || "";
 
   return (
-    <div className={`flex flex-col py-1.5 ${detailed ? 'border-b border-slate-100 last:border-0' : ''}`}>
-      <div className="flex items-center gap-2 text-xs">
-        <span className={`shrink-0 w-2 h-2 rounded-full ${isUnverified ? 'bg-amber-400' : 'bg-emerald-400'}`} title={isUnverified ? "Requires Review" : "Verified"}></span>
-        <span className="font-bold text-slate-800 truncate max-w-[150px] sm:max-w-[200px]">
+    <div className={`flex flex-col py-1.5 ${detailed ? "border-b border-slate-100 last:border-0" : ""}`}>
+      <div className="flex flex-wrap items-center gap-1.5 text-xs">
+        <span
+          className={`shrink-0 w-2 h-2 rounded-full ${isUnverified ? "bg-amber-500" : "bg-emerald-500"}`}
+          title={isUnverified ? "Requires review against original" : "Extracted"}
+        />
+        <span className="font-bold text-slate-900">
           <HighlightText text={name} query={searchQuery} />
         </span>
-        {infoText && (
-          <span className="text-slate-500 font-medium truncate">
-            | <HighlightText text={infoText} query={searchQuery} />
+        {medicine.relationship_type && medicine.relationship_type !== "required" && (
+          <span className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${rel.cls}`}>
+            {rel.label}
+          </span>
+        )}
+        {strengthText && (
+          <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-semibold">
+            Strength: <HighlightText text={strengthText} query={searchQuery} />
+          </span>
+        )}
+        {formText && (
+          <span className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-100 text-blue-800 text-[10px] font-semibold">
+            {formText}
+          </span>
+        )}
+        <span
+          className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${
+            routeText
+              ? "bg-white border-slate-200 text-slate-700"
+              : "bg-amber-50 border-amber-200 text-amber-800"
+          }`}
+        >
+          Route: {routeText || "Missing (review)"}
+        </span>
+        {freqText && (
+          <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-semibold">
+            Freq: {freqText}
+          </span>
+        )}
+        {durText && (
+          <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700 text-[10px] font-semibold">
+            Dur: {durText}
           </span>
         )}
       </div>
       {detailed && medicine.instructions && (
-        <div className="ml-4 mt-0.5 text-[10px] sm:text-xs text-slate-400 italic truncate">
+        <div className="ml-4 mt-0.5 text-[10px] sm:text-xs text-slate-500 italic">
           <HighlightText text={medicine.instructions} query={searchQuery} />
         </div>
       )}
@@ -89,37 +135,103 @@ function CompactMedicineRow({ medicine, searchQuery = "", detailed = false }) {
   );
 }
 
-function MedicalRecordCard({
+function renderGroupedMedicines(medicineSubset, searchQuery, recordId) {
+  const orGroups = new Map();
+  const standalone = [];
+  medicineSubset.forEach((med, idx) => {
+    if (med.relationship_type === "alternative_option") {
+      const gid = med.treatment_group_id || "alt-group-1";
+      if (!orGroups.has(gid)) orGroups.set(gid, []);
+      orGroups.get(gid).push({ med, idx });
+    } else {
+      standalone.push({ med, idx });
+    }
+  });
+
+  return (
+    <div className="space-y-2">
+      {Array.from(orGroups.entries()).map(([gid, entries]) => (
+        <div key={`${recordId}-${gid}`} className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-2.5 space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-indigo-900">
+            <span>Alternative Treatment Options (OR)</span>
+            <span className="text-[10px] font-semibold bg-indigo-100 px-2 py-0.5 rounded">
+              Choose ONE with your doctor — do NOT take together
+            </span>
+          </div>
+          {entries.map(({ med, idx }, optIdx) => (
+            <div key={`${recordId}-or-${idx}`}>
+              {optIdx > 0 && (
+                <div className="my-1 flex items-center gap-2">
+                  <div className="h-px flex-1 bg-indigo-200" />
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-indigo-700">OR</span>
+                  <div className="h-px flex-1 bg-indigo-200" />
+                </div>
+              )}
+              <CompactMedicineRow medicine={med} searchQuery={searchQuery} />
+            </div>
+          ))}
+        </div>
+      ))}
+
+      {standalone.length > 0 && (
+        <div className="flex flex-col gap-0.5">
+          {standalone.map(({ med, idx }) => (
+            <CompactMedicineRow key={`${recordId}-med-${idx}`} medicine={med} searchQuery={searchQuery} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MedicalRecordCard(props) {
+  return props.record ? <MedicalRecordContent {...props} /> : null;
+}
+
+function MedicalRecordContent({
   record,
   searchQuery = "",
   onView,
   onDelete,
+  onRetryExtraction,
   onRefresh,
   viewing = false,
   deleting = false,
+  retrying = false,
   showDelete = false,
   allowQr = false,
 }) {
-  if (!record) return null;
-
   const [isGenerating, setIsGenerating] = useState(false);
   const [isRevoking, setIsRevoking] = useState(false);
   const [showQrModal, setShowQrModal] = useState(false);
   const [showReviewModal, setShowReviewModal] = useState(false);
+  const [showAlternativesModal, setShowAlternativesModal] = useState(false);
   const [copySuccess, setCopySuccess] = useState(false);
-  const [aiExpanded, setAiExpanded] = useState(false);
   const [showAllMedicines, setShowAllMedicines] = useState(false);
-  
-  // Local confirmation state
-  const [isConfirmed, setIsConfirmed] = useState(false);
 
-  const [localQrStatus, setLocalQrStatus] = useState(record.qr_status);
-  const [localQrVerificationId, setLocalQrVerificationId] = useState(record.qr_verification_id);
+  // Side-by-side review modal state
+  const [previewState, setPreviewState] = useState({ loading: false, url: "", mimeType: "", error: "" });
+  const [reviewMedicines, setReviewMedicines] = useState([]);
+  const [reviewIssueDate, setReviewIssueDate] = useState("");
+  const [reviewConsultDate, setReviewConsultDate] = useState("");
+  const [reviewNote, setReviewNote] = useState("");
+  const [reviewSaving, setReviewSaving] = useState(false);
+  const [reviewError, setReviewError] = useState("");
 
-  useEffect(() => {
-    setLocalQrStatus(record.qr_status);
-    setLocalQrVerificationId(record.qr_verification_id);
-  }, [record.qr_status, record.qr_verification_id]);
+  const [qrUpdate, setQrUpdate] = useState(null);
+  const currentUpdate =
+    qrUpdate &&
+    qrUpdate.id === record.id &&
+    qrUpdate.originalStatus === record.qr_status &&
+    qrUpdate.originalToken === record.qr_verification_id
+      ? qrUpdate
+      : null;
+  const localQrStatus = currentUpdate ? currentUpdate.status : record.qr_status;
+  const localQrVerificationId = currentUpdate ? currentUpdate.token : record.qr_verification_id;
+
+  function updateQr(status, token) {
+    setQrUpdate({ id: record.id, originalStatus: record.qr_status, originalToken: record.qr_verification_id, status, token });
+  }
 
   let structured = {};
   if (record.ai_structured_data) {
@@ -128,7 +240,7 @@ function MedicalRecordCard({
     } else if (typeof record.ai_structured_data === "string") {
       try {
         structured = JSON.parse(record.ai_structured_data) || {};
-      } catch (e) {
+      } catch {
         structured = {};
       }
     }
@@ -136,7 +248,7 @@ function MedicalRecordCard({
 
   let docDisplayName = record?.doctor_name || structured?.doctor_name || "";
   let hospDisplayName = record?.hospital_name || structured?.hospital || "";
-  
+
   if (structured?.doctor_or_hospital) {
     const parts = structured.doctor_or_hospital.split(" - ");
     if (parts.length > 1) {
@@ -149,32 +261,168 @@ function MedicalRecordCard({
 
   const documentType = record?.document_type || structured?.document_type || "unknown";
   const docTypeInfo = getDocumentTypeInfo(documentType);
-  const confidenceScore = record?.confidence_score || structured?.confidence || 0;
+  const evidence = structured?.extraction_evidence;
 
   const medicines = Array.isArray(record?.detected_medicines)
     ? record.detected_medicines
-    : (typeof record?.detected_medicines === "string"
-      ? (() => { try { const parsed = JSON.parse(record.detected_medicines); return Array.isArray(parsed) ? parsed : []; } catch (e) { return []; } })()
-      : []);
+    : typeof record?.detected_medicines === "string"
+    ? (() => {
+        try {
+          const parsed = JSON.parse(record.detected_medicines);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      })()
+    : [];
 
   const conditions = Array.isArray(record?.probable_conditions)
     ? record.probable_conditions
-    : (typeof record?.probable_conditions === "string"
-      ? (() => { try { const parsed = JSON.parse(record.probable_conditions); return Array.isArray(parsed) ? parsed : []; } catch (e) { return []; } })()
-      : []);
+    : typeof record?.probable_conditions === "string"
+    ? (() => {
+        try {
+          const parsed = JSON.parse(record.probable_conditions);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
+        }
+      })()
+    : [];
 
   const isPrescription = documentType.toLowerCase() === "prescription" || record.record_type.toLowerCase() === "prescription";
+  const needsManualReview = record.ai_status === "MANUAL_REVIEW_REQUIRED";
   const isDigital = record.file_url?.includes("/prescriptions/");
+  const isPatientConfirmed = Boolean(record.patient_confirmed || evidence?.review_status === "patient_confirmed");
+  const isDoctorApproved = Boolean(isDigital || record.clinical_verification_status === "doctor_approved" || record.clinical_verification_status === "clinician_verified");
+  const isDispensable = Boolean(record.dispensable && isDigital);
 
-  // Calculate unverified medicines count
-  const unverifiedCount = isPrescription ? medicines.filter(
-    m => m.requires_manual_review === true || m.unverified === true || m.validation_reason === "manual_review"
-  ).length : 0;
-  
-  const hasUnverifiedMedicines = unverifiedCount > 0;
+  // Separate Dates (NEVER silently use uploaded_at as prescription issue date!)
+  const issueDateVal = record.prescription_issue_date || structured?.prescription_issue_date || null;
+  const issueDateStatus = record.prescription_date_status || structured?.prescription_date_status || (issueDateVal ? "extracted" : "missing");
+  const consultDateVal = record.consultation_date || structured?.consultation_date || null;
+  const extractionDateVal = record.extraction_date || structured?.extraction_date || null;
+  const lastModifiedVal = record.last_modified_at || null;
+
+  const issueDateLabel = issueDateVal && !["requires_review", "missing"].includes(issueDateStatus)
+    ? formatDateLong(issueDateVal)
+    : isPrescription
+    ? "Prescription date requires review."
+    : formatDateLong(record.uploaded_at);
+
+  const unverifiedCount = isPrescription
+    ? medicines.filter(
+        (m) => m.requires_manual_review === true || m.unverified === true || m.validation_reason === "manual_review"
+      ).length
+    : 0;
   const verifiedCount = medicines.length - unverifiedCount;
 
-  const qrUrl = `https://verify.vritan.in/rx/${localQrVerificationId}`;
+  const qrUrl = new URL("/rx/" + encodeURIComponent(localQrVerificationId), window.location.origin).href;
+
+  // Load original file preview when review modal opens
+  useEffect(() => {
+    if (!showReviewModal || !record?.file_url || isDigital) return undefined;
+    let active = true;
+    let createdUrl = "";
+    setPreviewState({ loading: true, url: "", mimeType: "", error: "" });
+    recordsApi
+      .getRecordPreview(record.file_url)
+      .then((blob) => {
+        if (!active) return;
+        createdUrl = window.URL.createObjectURL(blob);
+        setPreviewState({ loading: false, url: createdUrl, mimeType: blob.type || "", error: "" });
+      })
+      .catch((err) => {
+        if (!active) return;
+        setPreviewState({ loading: false, url: "", mimeType: "", error: err?.message || "Could not load original source file." });
+      });
+    return () => {
+      active = false;
+      if (createdUrl) window.URL.revokeObjectURL(createdUrl);
+    };
+  }, [showReviewModal, record?.file_url, isDigital]);
+
+  const openReviewModal = () => {
+    setReviewError("");
+    setReviewNote("");
+    setReviewIssueDate(issueDateVal ? String(issueDateVal).slice(0, 10) : "");
+    setReviewConsultDate(consultDateVal ? String(consultDateVal).slice(0, 10) : "");
+    setReviewMedicines(
+      medicines.length > 0
+        ? medicines.map((m) => ({
+            name: m.name || "",
+            active_ingredient: m.active_ingredient || "",
+            strength: m.strength || m.dosage || "",
+            dosage: m.dosage || "",
+            route: m.route || "",
+            frequency: m.frequency || "",
+            duration: m.duration || "",
+            dosage_form: m.dosage_form || "",
+            formulation: m.formulation || "",
+            instructions: m.instructions || "",
+            relationship_type: m.relationship_type || "required",
+            treatment_group_id: m.treatment_group_id || "",
+          }))
+        : [
+            {
+              name: "",
+              active_ingredient: "",
+              strength: "",
+              dosage: "",
+              route: "",
+              frequency: "",
+              duration: "",
+              dosage_form: "",
+              formulation: "",
+              instructions: "",
+              relationship_type: "required",
+              treatment_group_id: "",
+            },
+          ]
+    );
+    setShowReviewModal(true);
+  };
+
+  const handleSaveReview = async (e) => {
+    e.preventDefault();
+    const cleanedMeds = reviewMedicines
+      .filter((m) => m.name.trim())
+      .map((m) => ({
+        name: m.name.trim(),
+        active_ingredient: m.active_ingredient.trim() || null,
+        strength: m.strength.trim() || null,
+        dosage: m.dosage.trim() || null,
+        route: m.route.trim() || null,
+        frequency: m.frequency.trim() || null,
+        duration: m.duration.trim() || null,
+        dosage_form: m.dosage_form.trim() || null,
+        formulation: m.formulation.trim() || null,
+        instructions: m.instructions.trim() || null,
+        relationship_type: m.relationship_type || "required",
+        treatment_group_id: m.treatment_group_id.trim() || null,
+      }));
+    if (cleanedMeds.length === 0 && !reviewIssueDate.trim()) {
+      setReviewError("Enter at least one medicine or a valid prescription issue date.");
+      return;
+    }
+    setReviewSaving(true);
+    setReviewError("");
+    try {
+      await recordsApi.reviewExtraction(record.id, {
+        revision: evidence?.revision ?? 0,
+        fields: [],
+        medicines: cleanedMeds.length > 0 ? cleanedMeds : undefined,
+        prescription_issue_date: reviewIssueDate.trim() || null,
+        consultation_date: reviewConsultDate.trim() || null,
+        review_note: reviewNote.trim() || undefined,
+      });
+      setShowReviewModal(false);
+      await onRefresh?.();
+    } catch (err) {
+      setReviewError(err?.message || "Failed to save transcription review.");
+    } finally {
+      setReviewSaving(false);
+    }
+  };
 
   const handleGenerateQR = async (e) => {
     if (e) {
@@ -183,21 +431,13 @@ function MedicalRecordCard({
     }
     setIsGenerating(true);
     try {
-      const payload = isDigital
-        ? { prescription_id: record.id }
-        : { medical_record_id: record.id };
+      const payload = isDigital ? { prescription_id: record.id } : { medical_record_id: record.id };
       const response = await prescriptionsApi.generateQR(payload);
-      setLocalQrStatus(response.status);
-      setLocalQrVerificationId(response.verification_id);
+      updateQr(response.status, response.verification_id);
       if (onRefresh) onRefresh();
     } catch (err) {
-      console.error(err);
       const msg = err.response?.data?.detail || err.message || "Unable to generate prescription QR. Please try again.";
       alert(msg);
-      // Graceful error handling - if backend rejects despite local confirmation, unconfirm
-      if (msg.toLowerCase().includes("manual review") || msg.toLowerCase().includes("review required")) {
-        setIsConfirmed(false);
-      }
     } finally {
       setIsGenerating(false);
     }
@@ -214,11 +454,9 @@ function MedicalRecordCard({
     setIsRevoking(true);
     try {
       await prescriptionsApi.revokeQR({ verification_id: localQrVerificationId });
-      setLocalQrStatus("revoked");
-      setLocalQrVerificationId(null);
+      updateQr("revoked", null);
       if (onRefresh) onRefresh();
     } catch (err) {
-      console.error(err);
       alert(err.message || "Failed to revoke QR");
     } finally {
       setIsRevoking(false);
@@ -239,8 +477,8 @@ function MedicalRecordCard({
       try {
         await navigator.share(shareData);
         return;
-      } catch (err) {
-        console.log("Share failed/cancelled", err);
+      } catch {
+        // Fallback to clipboard
       }
     }
     navigator.clipboard.writeText(qrUrl);
@@ -248,118 +486,153 @@ function MedicalRecordCard({
     setTimeout(() => setCopySuccess(false), 2000);
   };
 
-  // Compact Header Details
   const getHeaderTitle = () => {
     let cond = record.condition || structured?.condition || "";
     if (!cond && conditions.length > 0) cond = conditions[0];
     if (!cond && structured?.diagnosis) cond = structured.diagnosis;
-    
+
     if (cond) {
       const cleanCondition = cond.replace("Possible related condition:", "").replace("Possible condition:", "").trim();
       if (cleanCondition && cleanCondition.toLowerCase() !== "unknown" && cleanCondition.toLowerCase() !== "not detected") {
-        return isPrescription ? `Prescription \u2014 ${cleanCondition}` : cleanCondition;
+        return isPrescription ? `Prescription — ${cleanCondition}` : cleanCondition;
       }
     }
 
     const docName = docDisplayName || structured?.doctor_or_hospital;
     if (docName && docName.toLowerCase() !== "unknown" && docName.toLowerCase() !== "not detected") {
-      return isPrescription ? `Prescription \u2014 ${docName}` : docName;
+      return isPrescription ? `Prescription — ${docName}` : docName;
     }
 
-    return isPrescription ? "Prescription" : (record.display_title || record.original_filename);
+    return isPrescription ? "Prescription" : record.display_title || record.original_filename;
   };
 
   const headerTitle = getHeaderTitle();
-  const formattedDate = formatDateLong(record.uploaded_at);
   const cleanDocName = docDisplayName || "Unknown Doctor";
-  const cleanHospName = hospDisplayName ? ` \u00B7 ${hospDisplayName}` : "";
-  
-  // If title already includes doctor, don't repeat it in subtitle
+  const cleanHospName = hospDisplayName ? ` · ${hospDisplayName}` : "";
   const titleIncludesDoctor = headerTitle.includes(cleanDocName);
-  const subtitleDoc = titleIncludesDoctor ? "" : ` \u00B7 ${cleanDocName}`;
-  const headerSubtitle = `${formattedDate}${subtitleDoc}${cleanHospName}`;
+  const subtitleDoc = titleIncludesDoctor ? "" : ` · ${cleanDocName}`;
+  const headerSubtitle = `${issueDateLabel}${subtitleDoc}${cleanHospName}`;
 
-  // QR Section
   const renderQRSection = () => {
-    if (!isPrescription || !allowQr) return null;
+    if (!isPrescription || !allowQr || needsManualReview) return null;
 
-    // State B: QR_ACTIVE
     if (localQrStatus === "active") {
       return (
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="font-bold text-emerald-700 flex items-center gap-1 bg-emerald-50 px-2 py-1 rounded border border-emerald-100 text-[10px] sm:text-xs">
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4" />
-            </svg>
-            QR Active
+            {isDispensable ? "Dispensing QR Active" : "Document-Sharing QR Active (Not for Dispensing)"}
           </span>
-          <button type="button" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowQrModal(true); }} className="px-2 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold rounded border border-blue-100 transition-colors text-[10px] sm:text-xs">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setShowQrModal(true);
+            }}
+            className="px-2 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold rounded border border-blue-100 transition-colors text-[10px] sm:text-xs"
+          >
             View QR
           </button>
-          <button type="button" onClick={handleShare} className="px-2 py-1 bg-slate-100 text-slate-700 hover:bg-slate-200 font-bold rounded border border-slate-200 transition-colors text-[10px] sm:text-xs">
+          <button
+            type="button"
+            onClick={handleShare}
+            className="px-2 py-1 bg-slate-100 text-slate-700 hover:bg-slate-200 font-bold rounded border border-slate-200 transition-colors text-[10px] sm:text-xs"
+          >
             Share
           </button>
-          <button type="button" onClick={handleRevokeQR} disabled={isRevoking} className="px-2 py-1 bg-red-50 text-red-700 hover:bg-red-100 font-bold rounded border border-red-100 transition-colors disabled:opacity-50 text-[10px] sm:text-xs">
+          <button
+            type="button"
+            onClick={handleRevokeQR}
+            disabled={isRevoking}
+            className="px-2 py-1 bg-red-50 text-red-700 hover:bg-red-100 font-bold rounded border border-red-100 transition-colors disabled:opacity-50 text-[10px] sm:text-xs"
+          >
             {isRevoking ? "Revoking..." : "Revoke"}
           </button>
         </div>
       );
     }
 
-    // State D: QR_REVOKED
-    if (localQrStatus === "revoked") {
+    if (localQrStatus === "used") {
+      return <span className="text-xs font-semibold text-slate-600">Already dispensed</span>;
+    }
+
+    if (["revoked", "expired"].includes(localQrStatus)) {
       return (
         <div className="flex items-center gap-2">
           <span className="font-bold text-red-700 flex items-center gap-1 bg-red-50 px-2 py-1 rounded border border-red-100 text-[10px] sm:text-xs">
             QR Revoked
           </span>
-          <button type="button" onClick={handleGenerateQR} disabled={isGenerating} className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded transition-colors disabled:opacity-50 text-[10px] sm:text-xs">
+          <button
+            type="button"
+            onClick={handleGenerateQR}
+            disabled={isGenerating}
+            className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded transition-colors disabled:opacity-50 text-[10px] sm:text-xs"
+          >
             {isGenerating ? "Generating..." : "Generate New QR"}
           </button>
         </div>
       );
     }
 
-    // State A: NOT_GENERATED (Eligible or Confirmed locally)
+    // Uploaded records without verified doctor approval can only generate document-sharing QR if all fields reviewed (not unverified dispensing!)
+    if (!isDigital && unverifiedCount > 0) {
+      return (
+        <span className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 rounded">
+          Unverified extraction — review details before sharing QR (never authorizes dispensing)
+        </span>
+      );
+    }
+
     return (
-      <div className="flex items-center gap-2">
-        {isConfirmed && (
-          <span className="font-bold text-emerald-700 flex items-center gap-1 bg-emerald-50 px-2 py-1 rounded border border-emerald-100 text-[10px] sm:text-xs">
-            ✓ Prescription Confirmed
-          </span>
-        )}
-        <button type="button" onClick={handleGenerateQR} disabled={isGenerating} className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded transition-colors disabled:opacity-50 text-[10px] sm:text-xs">
-          {isGenerating ? "Generating..." : "Generate Prescription QR"}
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={handleGenerateQR}
+        disabled={isGenerating}
+        className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded transition-colors disabled:opacity-50 text-[10px] sm:text-xs"
+      >
+        {isGenerating ? "Generating..." : isDispensable ? "Generate Dispensing QR" : "Generate Document-Sharing QR"}
+      </button>
     );
   };
 
-  const medicineSubset = showAllMedicines ? medicines : medicines.slice(0, 3);
-  const remainingMeds = Math.max(0, medicines.length - 3);
+  const medicineSubset = showAllMedicines ? medicines : medicines.slice(0, 4);
+  const remainingMeds = Math.max(0, medicines.length - 4);
 
   return (
     <div className="med-timeline-item">
       <div className="med-timeline-dot" aria-hidden="true" />
-      <article className="med-card overflow-hidden transition-all duration-300 hover:shadow-sm bg-white border border-slate-200 rounded-xl p-3 sm:p-4">
-        
-        {/* Compact Header & Metadata */}
+      <article data-record-reference={record.file_url} className="med-card overflow-hidden transition-all duration-300 hover:shadow-sm bg-white border border-slate-200 rounded-xl p-3 sm:p-4">
+        {/* Compact Header & Verification Badges */}
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
           <div>
             <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
               <HighlightText text={headerTitle} query={searchQuery} />
             </h3>
-            <p className="text-[11px] sm:text-xs font-semibold text-slate-500 mt-0.5 truncate">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5">
               {headerSubtitle}
             </p>
           </div>
-          <div className="flex gap-1.5 text-[10px] sm:text-xs font-bold shrink-0">
+          <div className="flex flex-wrap gap-1.5 text-[10px] sm:text-xs font-bold shrink-0">
+            {isDoctorApproved ? (
+              <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-emerald-800">
+                Doctor-Approved
+              </span>
+            ) : isPatientConfirmed ? (
+              <span className="rounded border border-blue-200 bg-blue-50 px-1.5 py-0.5 text-blue-800">
+                Patient-Confirmed (Not Doctor-Approved)
+              </span>
+            ) : isPrescription ? (
+              <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-amber-900">
+                {needsManualReview ? "Manual Review Required" : "Unverified Extraction"}
+              </span>
+            ) : null}
+
             <span className={`px-1.5 py-0.5 rounded border uppercase ${isPrescription ? "bg-blue-50 text-blue-700 border-blue-100" : docTypeInfo.color}`}>
               {isPrescription ? "Rx" : docTypeInfo.label}
             </span>
-            {confidenceScore > 0 && (
+            {typeof evidence?.score === "number" && (
               <span className="px-1.5 py-0.5 rounded border bg-slate-50 text-slate-600 border-slate-100">
-                Conf: {Math.round(confidenceScore)}%
+                Evidence {evidence.score.toFixed(1)} / 100
               </span>
             )}
             {isPrescription && medicines.length > 0 && (
@@ -370,52 +643,133 @@ function MedicalRecordCard({
           </div>
         </div>
 
-        {/* Compact Medicines Section */}
+        {/* Separated Dates Strip */}
+        {isPrescription && (
+          <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5">
+            <span>
+              <strong className="text-slate-700">Prescription Date:</strong>{" "}
+              <span className={!issueDateVal || issueDateStatus === "requires_review" ? "text-amber-800 font-semibold" : ""}>
+                {issueDateVal && issueDateStatus !== "requires_review" ? formatDateLong(issueDateVal) : "Prescription date requires review."}
+              </span>
+            </span>
+            {consultDateVal && (
+              <span>
+                <strong className="text-slate-700">Consultation:</strong> {formatDateLong(consultDateVal)}
+              </span>
+            )}
+            <span>
+              <strong className="text-slate-700">Uploaded:</strong> {formatDateLong(record.uploaded_at)}
+            </span>
+            {extractionDateVal && (
+              <span>
+                <strong className="text-slate-700">Extracted:</strong> {formatDateLong(extractionDateVal)}
+              </span>
+            )}
+            {lastModifiedVal && (
+              <span>
+                <strong className="text-slate-700">Last Modified:</strong> {formatDateLong(lastModifiedVal)}
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Medicines Section with OR Grouping */}
         {isPrescription && medicines.length > 0 && (
-          <div className="mt-3 bg-slate-50/50 border border-slate-150 rounded-lg p-2.5">
+          <div className="mt-3 bg-slate-50/60 border border-slate-200 rounded-lg p-2.5">
             <div className="flex items-center justify-between text-[10px] sm:text-xs mb-1.5">
-              <span className="font-bold text-slate-500">
-                {medicines.length} medicines ({verifiedCount} verified, {unverifiedCount} require review)
+              <span className="font-bold text-slate-600">
+                {medicines.length} medicines ({verifiedCount} extracted, {unverifiedCount} require review)
               </span>
               {remainingMeds > 0 && !showAllMedicines && (
-                <button type="button" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowAllMedicines(true); }} className="text-blue-600 hover:text-blue-700 font-bold focus:outline-none">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setShowAllMedicines(true);
+                  }}
+                  className="text-blue-600 hover:text-blue-700 font-bold focus:outline-none"
+                >
                   +{remainingMeds} more
                 </button>
               )}
             </div>
-            <div className="flex flex-col gap-0.5">
-              {medicineSubset.map((medicine, index) => (
-                <CompactMedicineRow key={`${record.id}-med-${index}`} medicine={medicine} searchQuery={searchQuery} />
-              ))}
-            </div>
+            {renderGroupedMedicines(medicineSubset, searchQuery, record.id)}
             {showAllMedicines && remainingMeds > 0 && (
-              <button type="button" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowAllMedicines(false); }} className="mt-1 text-[10px] sm:text-xs text-slate-500 hover:text-slate-700 font-bold focus:outline-none">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setShowAllMedicines(false);
+                }}
+                className="mt-1.5 text-[10px] sm:text-xs text-slate-500 hover:text-slate-700 font-bold focus:outline-none"
+              >
                 Show less
               </button>
             )}
           </div>
         )}
 
+        {/* Manual review / provider fallback notice */}
+        {(needsManualReview || record.ai_status === "AI_PROVIDER_UNAVAILABLE" || record.ai_status === "AI_PARSE_ERROR") && (
+          <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
+            {describeManualReview(record)}
+          </div>
+        )}
+
         {/* Workflow Actions */}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            {renderQRSection()}
-          </div>
-          
-          <div className="flex items-center gap-2 ml-auto shrink-0 text-xs">
+          <div className="flex items-center gap-2 w-full sm:w-auto">{renderQRSection()}</div>
+
+          <div className="flex flex-wrap items-center gap-2 ml-auto shrink-0 text-xs">
+            {isPrescription && !isDigital && !record.laboratory_id && onRetryExtraction && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  openReviewModal();
+                }}
+                className="px-3 py-1.5 font-bold border border-indigo-200 text-indigo-800 bg-indigo-50 rounded shadow-sm hover:bg-indigo-100 transition-colors"
+              >
+                Review &amp; Correct
+              </button>
+            )}
+            {isPrescription && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setShowAlternativesModal(true);
+                }}
+                className="px-3 py-1.5 font-bold border border-emerald-200 text-emerald-700 bg-emerald-50 rounded shadow-sm hover:bg-emerald-600 hover:text-white transition-colors"
+              >
+                Find Affordable Alternatives
+              </button>
+            )}
+            {onRetryExtraction && !isDigital && !record.laboratory_id && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onRetryExtraction(record);
+                }}
+                disabled={retrying}
+                className="px-3 py-1.5 font-bold border border-blue-200 text-blue-700 bg-blue-50 rounded shadow-sm hover:bg-blue-100 disabled:opacity-50 transition-colors"
+              >
+                {retrying ? "Retrying..." : "Retry Extraction"}
+              </button>
+            )}
             <button
               type="button"
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); setAiExpanded(!aiExpanded); }}
-              className="px-2 py-1.5 font-bold text-slate-400 hover:text-slate-600 transition-colors focus:outline-none"
-              title="Toggle AI Details"
-            >
-              <svg className={`w-4 h-4 transform transition-transform duration-200 ${aiExpanded ? "rotate-180" : ""}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-              </svg>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); onView(record); }}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onView(record);
+              }}
               disabled={viewing}
               className="px-3 py-1.5 font-bold border border-slate-200 text-slate-700 bg-white rounded shadow-sm hover:bg-slate-50 disabled:opacity-50 transition-colors"
             >
@@ -424,7 +778,11 @@ function MedicalRecordCard({
             {showDelete && (
               <button
                 type="button"
-                onClick={(e) => { e.preventDefault(); e.stopPropagation(); onDelete(record); }}
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onDelete(record);
+                }}
                 disabled={deleting}
                 className="px-3 py-1.5 font-bold border border-red-200 text-red-600 bg-white rounded shadow-sm hover:bg-red-50 disabled:opacity-50 transition-colors"
               >
@@ -434,117 +792,299 @@ function MedicalRecordCard({
           </div>
         </div>
 
-        {/* Collapsible AI processing details */}
-        {aiExpanded && (
-          <div className="mt-3 p-2.5 bg-slate-50 border border-slate-100 rounded-lg grid grid-cols-2 gap-x-4 gap-y-2 text-[10px] sm:text-xs text-slate-500 animate-fade-in font-semibold">
-            <div>
-              <span className="text-slate-400 block font-bold">OCR Quality</span>
-              <span className="text-slate-700">{record.ocr_quality_score ? `${Math.round(record.ocr_quality_score)}%` : "N/A"}</span>
-            </div>
-            <div>
-              <span className="text-slate-400 block font-bold">Classification</span>
-              <span className="text-slate-700">{record.document_type || "prescription"}</span>
-            </div>
-            <div>
-              <span className="text-slate-400 block font-bold">Validation</span>
-              <span className="text-slate-700">{record.schema_validation_passed ? "Passed" : "Manual Review"}</span>
-            </div>
-            <div>
-              <span className="text-slate-400 block font-bold">Processing Time</span>
-              <span className="text-slate-700">{record.processing_time ? `${record.processing_time.toFixed(1)}s` : "N/A"}</span>
-            </div>
-          </div>
+        {!isDigital && !record.laboratory_id && (
+          <ExtractionEvidence recordId={record.id} evidence={evidence} onRefresh={onRefresh} canReview={Boolean(onRetryExtraction)} />
         )}
       </article>
 
-      {/* Manual Review Modal */}
-      {showReviewModal && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/60 p-4 animate-fade-in" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-xl w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]">
-            <div className="p-4 border-b border-slate-100 bg-slate-50 flex justify-between items-center shrink-0">
-              <div>
-                <h3 className="font-bold text-slate-900">Review Prescription</h3>
-                <p className="text-xs font-semibold text-slate-500 mt-0.5">Verify extracted medicines before generating QR.</p>
-              </div>
-              <button type="button" onClick={() => setShowReviewModal(false)} className="text-slate-400 hover:text-slate-600 focus:outline-none">
-                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" /></svg>
-              </button>
+      {/* Side-by-Side Medicine & Date Review Modal */}
+      <Modal
+        isOpen={showReviewModal}
+        onClose={() => {
+          if (!reviewSaving) setShowReviewModal(false);
+        }}
+        title="Review & Correct Extracted Prescription"
+        subtitle="Compare extracted details against your original prescription. Original document is always preserved."
+        size="5xl"
+        closeLabel="Close review modal"
+      >
+        <form onSubmit={handleSaveReview} className="space-y-4">
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+            <strong>Safety Notice:</strong> Saving your review marks this as a{" "}
+            <strong>patient-confirmed transcription</strong>. It does <strong>NOT</strong> classify the prescription as doctor-approved and does <strong>NOT</strong> authorize pharmacy dispensing.
+          </div>
+
+          {reviewError && (
+            <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs font-medium text-red-800">
+              {reviewError}
             </div>
-            
-            <div className="p-4 overflow-y-auto grow">
-              <div className="flex flex-col gap-2">
-                {medicines.map((medicine, index) => (
-                  <CompactMedicineRow key={`review-med-${index}`} medicine={medicine} detailed={true} />
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Left: Original Source Document */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-col">
+              <p className="text-xs font-bold uppercase text-slate-600 mb-2">Original Uploaded Prescription</p>
+              {previewState.loading ? (
+                <div className="py-16 text-center text-xs text-slate-500 animate-pulse">Loading original document...</div>
+              ) : previewState.error ? (
+                <div className="p-4 text-xs text-red-700 bg-red-50 rounded-lg">{previewState.error}</div>
+              ) : previewState.url ? (
+                previewState.mimeType === "application/pdf" ? (
+                  <iframe title="Original Prescription" src={previewState.url} className="w-full min-h-[420px] rounded-lg border bg-white" />
+                ) : (
+                  <img src={previewState.url} alt={record.original_filename} className="max-h-[480px] w-full object-contain rounded-lg bg-white border" />
+                )
+              ) : (
+                <div className="py-12 text-center text-xs text-slate-500">Original preview unavailable.</div>
+              )}
+            </div>
+
+            {/* Right: Editable Fields */}
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                <label className="text-xs font-semibold text-slate-700 block">
+                  Prescription Issue Date
+                  <input
+                    type="date"
+                    value={reviewIssueDate}
+                    onChange={(e) => setReviewIssueDate(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                </label>
+                <label className="text-xs font-semibold text-slate-700 block">
+                  Consultation Date (optional)
+                  <input
+                    type="date"
+                    value={reviewConsultDate}
+                    onChange={(e) => setReviewConsultDate(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
+                {reviewMedicines.map((med, idx) => (
+                  <div key={`edit-med-${idx}`} className="rounded-xl border border-slate-200 bg-white p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-700">Medicine #{idx + 1}</span>
+                      {reviewMedicines.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setReviewMedicines((prev) => prev.filter((_, i) => i !== idx))}
+                          className="text-xs text-red-600 hover:underline font-semibold"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      <label className="font-medium text-slate-700">
+                        Medicine Name
+                        <input
+                          value={med.name}
+                          onChange={(e) =>
+                            setReviewMedicines((prev) => prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row)))
+                          }
+                          placeholder="e.g. Liposomal Amphotericin B"
+                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1"
+                        />
+                      </label>
+                      <label className="font-medium text-slate-700">
+                        Relationship
+                        <select
+                          value={med.relationship_type}
+                          onChange={(e) =>
+                            setReviewMedicines((prev) =>
+                              prev.map((row, i) => (i === idx ? { ...row, relationship_type: e.target.value } : row))
+                            )
+                          }
+                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1 bg-white"
+                        >
+                          <option value="required">Required</option>
+                          <option value="alternative_option">Alternative Choice (OR)</option>
+                          <option value="conditional">Conditional (SOS/PRN)</option>
+                          <option value="optional">Optional</option>
+                          <option value="uncertain">Uncertain</option>
+                        </select>
+                      </label>
+                      <label className="font-medium text-slate-700">
+                        Strength
+                        <input
+                          value={med.strength}
+                          onChange={(e) =>
+                            setReviewMedicines((prev) => prev.map((row, i) => (i === idx ? { ...row, strength: e.target.value } : row)))
+                          }
+                          placeholder="e.g. 50 mg"
+                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1"
+                        />
+                      </label>
+                      <label className="font-medium text-slate-700">
+                        Route
+                        <input
+                          value={med.route}
+                          onChange={(e) =>
+                            setReviewMedicines((prev) => prev.map((row, i) => (i === idx ? { ...row, route: e.target.value } : row)))
+                          }
+                          placeholder="e.g. IV, Oral"
+                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1"
+                        />
+                      </label>
+                      <label className="font-medium text-slate-700">
+                        Formulation
+                        <input
+                          value={med.formulation}
+                          onChange={(e) =>
+                            setReviewMedicines((prev) => prev.map((row, i) => (i === idx ? { ...row, formulation: e.target.value } : row)))
+                          }
+                          placeholder="e.g. Liposomal, SR, IR"
+                          className="mt-0.5 w-full rounded border border-slate-300 px-2 py-1"
+                        />
+                      </label>
+                      <label className="font-medium text-slate-700">
+                        Frequency &amp; Duration
+                        <div className="mt-0.5 grid grid-cols-2 gap-1.5">
+                          <input
+                            value={med.frequency}
+                            onChange={(e) =>
+                              setReviewMedicines((prev) => prev.map((row, i) => (i === idx ? { ...row, frequency: e.target.value } : row)))
+                            }
+                            placeholder="Freq (OD/BD)"
+                            className="w-full rounded border border-slate-300 px-2 py-1"
+                          />
+                          <input
+                            value={med.duration}
+                            onChange={(e) =>
+                              setReviewMedicines((prev) => prev.map((row, i) => (i === idx ? { ...row, duration: e.target.value } : row)))
+                            }
+                            placeholder="Duration"
+                            className="w-full rounded border border-slate-300 px-2 py-1"
+                          />
+                        </div>
+                      </label>
+                    </div>
+                  </div>
                 ))}
               </div>
-            </div>
-            
-            <div className="p-4 border-t border-slate-100 bg-slate-50 flex gap-3 shrink-0">
-              <button 
-                type="button" 
-                onClick={() => setShowReviewModal(false)} 
-                className="flex-1 py-2 bg-slate-100 text-slate-700 rounded-lg text-sm font-bold border border-slate-200 hover:bg-slate-200 transition-colors"
+
+              <button
+                type="button"
+                onClick={() =>
+                  setReviewMedicines((prev) => [
+                    ...prev,
+                    {
+                      name: "",
+                      active_ingredient: "",
+                      strength: "",
+                      dosage: "",
+                      route: "",
+                      frequency: "",
+                      duration: "",
+                      dosage_form: "",
+                      formulation: "",
+                      instructions: "",
+                      relationship_type: "required",
+                      treatment_group_id: "",
+                    },
+                  ])
+                }
+                className="text-xs font-bold text-blue-700 hover:underline"
               >
-                Cancel
+                + Add another medicine line
               </button>
-              <button 
-                type="button" 
-                onClick={() => {
-                  setIsConfirmed(true);
-                  setShowReviewModal(false);
-                }} 
-                className="flex-1 py-2 bg-amber-600 text-white rounded-lg text-sm font-bold hover:bg-amber-700 transition-colors"
-              >
-                Confirm Prescription
-              </button>
+
+              <label className="block text-xs font-semibold text-slate-700">
+                Correction / Mistake Note (optional)
+                <input
+                  type="text"
+                  value={reviewNote}
+                  onChange={(e) => setReviewNote(e.target.value)}
+                  placeholder="Describe any OCR mistake corrected from the original"
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+              </label>
             </div>
           </div>
-        </div>
-      )}
 
-      {/* QR Code Presentation Modal */}
-      {showQrModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 animate-fade-in" role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-xl w-full max-w-sm p-6 text-center select-none">
-            
-            <div className="text-blue-600 font-extrabold tracking-wider text-sm uppercase">VRITAN</div>
-            <div className="text-sm font-bold text-slate-500 mt-0.5">Prescription Verification</div>
-            
-            <div className="inline-block p-4 border border-slate-200 rounded-xl bg-slate-50/50 mt-4 mb-4 shadow-inner">
-              <img
-                src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(qrUrl)}`}
-                alt="Prescription Authenticity QR Code"
-                className="w-48 h-48 block mx-auto rounded"
-              />
-            </div>
-            
-            <p className="text-xs font-semibold text-slate-500 mb-4 px-2 leading-relaxed">
-              Scan to verify prescription authenticity.
-            </p>
-            
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-5 text-center text-xs">
-              <span className="font-mono text-slate-700 select-all font-bold">
-                QR ID: RX-{localQrVerificationId ? localQrVerificationId.split("-").pop().slice(0, 8).toUpperCase() : ""}
-              </span>
-            </div>
+          <div className="flex justify-end gap-3 pt-3 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={() => setShowReviewModal(false)}
+              disabled={reviewSaving}
+              className="px-4 py-2 bg-slate-100 text-slate-700 rounded-lg text-xs font-bold border border-slate-200 hover:bg-slate-200"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={reviewSaving}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg text-xs font-bold hover:bg-blue-700 disabled:opacity-50"
+            >
+              {reviewSaving ? "Saving..." : "Save Patient-Confirmed Transcription"}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
-            <div className="flex gap-3">
-              <button type="button" onClick={handleShare} className="flex-1 px-3 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-colors">
-                Share
-              </button>
-              <button type="button" onClick={() => setShowQrModal(false)} className="flex-1 px-3 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold border border-slate-200 hover:bg-slate-200 transition-colors">
-                Close
-              </button>
-            </div>
+      {/* QR Code Presentation Modal (via Portal Modal) */}
+      <Modal
+        isOpen={showQrModal}
+        onClose={() => setShowQrModal(false)}
+        title={isDispensable ? "Pharmacy Dispensing Verification" : "Document-Sharing Verification"}
+        subtitle={
+          isDispensable
+            ? "Scan at a verified pharmacy for prescription dispensing."
+            : "Document-sharing verification only — does NOT authorize pharmacy dispensing."
+        }
+        size="sm"
+        closeLabel="Close QR modal"
+      >
+        <div className="text-center select-none">
+          <div className="inline-block p-4 border border-slate-200 rounded-xl bg-slate-50/50 mb-4 shadow-inner">
+            <PrescriptionQr
+              prescriptionId={isDigital ? Number(record.id) : undefined}
+              recordId={isDigital ? undefined : Number(record.id)}
+              showLink={false}
+            />
+          </div>
+          <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-5 text-center text-xs">
+            <span className="font-mono text-slate-700 select-all font-bold">
+              QR ID: RX-{localQrVerificationId ? localQrVerificationId.split("-").pop().slice(0, 8).toUpperCase() : ""}
+            </span>
+          </div>
+          <div className="flex gap-3">
+            <button
+              type="button"
+              onClick={handleShare}
+              className="flex-1 px-3 py-2.5 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-colors"
+            >
+              Share
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowQrModal(false)}
+              className="flex-1 px-3 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-bold border border-slate-200 hover:bg-slate-200 transition-colors"
+            >
+              Close
+            </button>
           </div>
         </div>
-      )}
+      </Modal>
 
       {/* Floating Share Success Toast */}
       {copySuccess && (
-        <div className="fixed bottom-4 right-4 bg-emerald-600 text-white px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold animate-fade-in z-50">
+        <div className="fixed bottom-4 right-4 bg-emerald-600 text-white px-4 py-2.5 rounded-xl shadow-lg text-xs font-bold animate-fade-in z-[130]">
           Verification link copied.
         </div>
+      )}
+
+      {isPrescription && (
+        <MedicineAlternativesPanel
+          isOpen={showAlternativesModal}
+          onClose={() => setShowAlternativesModal(false)}
+          prescriptionId={isDigital ? record.id : null}
+          medicalRecordId={!isDigital ? record.id : null}
+          title={`Affordable Alternatives — ${getHeaderTitle()}`}
+        />
       )}
     </div>
   );

@@ -1,9 +1,32 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import MedicalRecordCard from "../components/MedicalRecordCard";
 import SecureFileViewer from "../components/SecureFileViewer";
 import LoadingSkeleton from "../components/LoadingSkeleton";
-import { useMedicalRecords } from "../context/MedicalRecordContext";
-import { recordsApi } from "../api/records";
+import Modal from "../components/ui/Modal";
+import { useMedicalRecords } from "../context/medicalRecords";
+import { describeManualReview, recordsApi } from "../api/records";
+
+const uploadTypes = { PRESCRIPTIONS: "prescription", SCANS: "scan", REPORTS: "report" };
+
+function classifyUploadError(error) {
+  const status = error?.status;
+  const raw = error instanceof Error && error.message ? error.message : "";
+  const lower = raw.toLowerCase();
+
+  if (status === 401 || status === 403) {
+    return "Authentication or permission failure: your session may have expired or you lack access. Please sign in again.";
+  }
+  if (status === 413 || lower.includes("exceed") || lower.includes("10mb") || lower.includes("10 mb") || lower.includes("megapixels")) {
+    return raw || "File size exceeded: upload a JPG, PNG, WebP, or PDF smaller than 10 MB.";
+  }
+  if (status === 415) {
+    return raw || "Unsupported file format or file extension mismatch. Upload a valid JPG, PNG, WebP, or PDF.";
+  }
+  if (status === 422) {
+    return raw || "Corrupted or unreadable file. Export the file again and retry.";
+  }
+  return raw || "Unable to process this file right now. You can retry or enable 'Save original without extracting medical information'.";
+}
 
 function PatientMedicalRecords() {
   const { records, loading: recordsLoading, error: contextError, fetchRecords, addRecord, removeRecord } = useMedicalRecords();
@@ -11,23 +34,18 @@ function PatientMedicalRecords() {
   const [recordsError, setRecordsError] = useState("");
   const [uploadMessage, setUploadMessage] = useState("");
   const [recordFile, setRecordFile] = useState(null);
+  const [saveWithoutExtraction, setSaveWithoutExtraction] = useState(false);
+  const [deidentifiedAttestation, setDeidentifiedAttestation] = useState(false);
+  const uploadAttempt = useRef({ key: null, pending: false });
   const [activeTab, setActiveTab] = useState("PRESCRIPTIONS");
   const [notes, setNotes] = useState("");
   const [recordSearch, setRecordSearch] = useState("");
-  const [recordSearchFilter, setRecordSearchFilter] = useState("all");
   const [viewingRecordId, setViewingRecordId] = useState(null);
   const [viewerFile, setViewerFile] = useState(null);
   const [deleteCandidate, setDeleteCandidate] = useState(null);
   const [deletingRecordId, setDeletingRecordId] = useState(null);
+  const [retryingRecordId, setRetryingRecordId] = useState(null);
   const [toast, setToast] = useState(null);
-  const [isFirstLoad, setIsFirstLoad] = useState(true);
-
-  useEffect(() => {
-    if (isFirstLoad) {
-      fetchRecords();
-      setIsFirstLoad(false);
-    }
-  }, [fetchRecords, isFirstLoad]);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -35,7 +53,12 @@ function PatientMedicalRecords() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  useEffect(() => () => {
+    if (viewerFile?.url) window.URL.revokeObjectURL(viewerFile.url);
+  }, [viewerFile]);
+
   function handleFileSelection(file) {
+    uploadAttempt.current.key = file ? window.crypto.randomUUID() : null;
     setUploadMessage("");
     setRecordsError("");
     if (!file) {
@@ -53,37 +76,34 @@ function PatientMedicalRecords() {
 
   async function handleRecordUpload(e) {
     e.preventDefault();
+    if (uploadAttempt.current.pending) return;
     if (!recordFile) {
       setRecordsError("Choose an image or PDF before uploading.");
       return;
     }
     const formData = new FormData();
-    let recordType = "other";
-    if (activeTab === "PRESCRIPTIONS") {
-      recordType = "prescription";
-    } else if (activeTab === "REPORTS") {
-      recordType = "report";
-    } else if (activeTab === "SCANS") {
-      recordType = "scan";
-    }
-    formData.append("record_type", recordType);
+    formData.append("record_type", uploadTypes[activeTab]);
     formData.append("notes", notes);
+    formData.append("save_without_extraction", String(saveWithoutExtraction));
+    formData.append("deidentified_attestation", String(deidentifiedAttestation));
     formData.append("file", recordFile);
+    uploadAttempt.current.pending = true;
     setUploading(true);
     setRecordsError("");
     setUploadMessage("");
     try {
-      const data = await recordsApi.uploadRecord(formData);
+      const data = await recordsApi.uploadRecord(formData, uploadAttempt.current.key);
       addRecord(data);
       setRecordFile(null);
+      setSaveWithoutExtraction(false);
       setNotes("");
-      setUploadMessage("Medical record uploaded successfully with OCR analysis.");
-      setToast({ type: "success", message: "Medical record uploaded successfully with OCR analysis." });
+      setUploadMessage(describeManualReview(data));
     } catch (error) {
-      const message = error instanceof Error && error.message ? error.message : "Unable to process this file. Please try another PDF or image.";
+      const message = classifyUploadError(error);
       setRecordsError(message);
       setToast({ type: "danger", message });
     } finally {
+      uploadAttempt.current.pending = false;
       setUploading(false);
     }
   }
@@ -105,7 +125,6 @@ function PatientMedicalRecords() {
   }
 
   function closeViewer() {
-    if (viewerFile?.url) window.URL.revokeObjectURL(viewerFile.url);
     setViewerFile(null);
   }
 
@@ -127,6 +146,38 @@ function PatientMedicalRecords() {
     }
   }
 
+  async function handleRetryExtraction(record) {
+    if (!record?.id || retryingRecordId) return;
+    let attested = deidentifiedAttestation;
+    const reason = String(record?.validation_errors || "").toLowerCase();
+    if (!attested && reason.includes("unapproved_document")) {
+      const confirmed = window.confirm(
+        "This record was saved without external OCR/AI because it needs privacy/synthetic confirmation. Confirm that this document is synthetic or de-identified to run OCR.Space + Gemini extraction?"
+      );
+      if (!confirmed) return;
+      attested = true;
+    }
+    setRetryingRecordId(record.id);
+    setRecordsError("");
+    setUploadMessage("");
+    try {
+      const updated = await recordsApi.retryExtraction(record.id, attested);
+      await fetchRecords(true);
+      const summaryMessage = describeManualReview(updated);
+      setUploadMessage(summaryMessage);
+      setToast({
+        type: updated?.ai_status === "MANUAL_REVIEW_REQUIRED" ? "danger" : "success",
+        message: summaryMessage,
+      });
+    } catch (error) {
+      const message = classifyUploadError(error);
+      setRecordsError(message);
+      setToast({ type: "danger", message });
+    } finally {
+      setRetryingRecordId(null);
+    }
+  }
+
   const recordsList = Array.isArray(records) ? records : [];
 
   const categorizeRecord = (record) => {
@@ -138,10 +189,14 @@ function PatientMedicalRecords() {
         try {
           const parsed = JSON.parse(record.ai_structured_data);
           type = parsed.document_type || type;
-        } catch (e) {}
+        } catch { /* Older records can contain incomplete AI metadata. */ }
       }
     }
     type = type.toLowerCase();
+    if (["other", "unknown"].includes(type)) {
+      if (record?.record_type === "prescription") return "PRESCRIPTIONS";
+      if (record?.record_type === "scan") return "SCANS";
+    }
     
     if (["prescription", "eye_prescription"].includes(type)) return "PRESCRIPTIONS";
     if (["radiology_report", "mri", "ct_scan", "xray", "ultrasound_report", "ecg_report"].includes(type)) return "SCANS";
@@ -163,13 +218,12 @@ function PatientMedicalRecords() {
 
   // Debounced search logic to trigger server-side search
   useEffect(() => {
-    if (isFirstLoad) return;
     const delayDebounceFn = setTimeout(() => {
       fetchRecords(true, recordSearch);
-    }, 450);
+    }, recordSearch ? 450 : 0);
 
     return () => clearTimeout(delayDebounceFn);
-  }, [recordSearch, fetchRecords, isFirstLoad]);
+  }, [recordSearch, fetchRecords]);
 
   return (
     <div className="max-w-6xl mx-auto animate-fade-in pb-12">
@@ -184,24 +238,39 @@ function PatientMedicalRecords() {
         </div>
       )}
 
-      {deleteCandidate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6">
-            <h2 className="text-xl font-semibold text-slate-900">Delete Record</h2>
-            <p className="mt-3 text-slate-500 text-sm">
-              Are you sure you want to permanently delete this medical record? The file, OCR text, and AI metadata will be removed.
-            </p>
-            <div className="mt-6 flex justify-end gap-3">
-              <button type="button" onClick={() => setDeleteCandidate(null)} disabled={deletingRecordId === deleteCandidate.id} className="px-4 py-2 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl font-medium transition-colors">
-                Cancel
-              </button>
-              <button type="button" onClick={confirmDeleteRecord} disabled={deletingRecordId === deleteCandidate.id} className="px-4 py-2 bg-red-600 text-white hover:bg-red-700 rounded-xl font-medium transition-colors">
-                {deletingRecordId === deleteCandidate.id ? "Deleting..." : "Delete"}
-              </button>
-            </div>
+      <Modal
+        isOpen={Boolean(deleteCandidate)}
+        onClose={() => {
+          if (deletingRecordId !== deleteCandidate?.id) setDeleteCandidate(null);
+        }}
+        title="Delete Record"
+        size="md"
+        closeLabel="Cancel delete"
+        footer={
+          <div className="flex justify-end gap-3">
+            <button
+              type="button"
+              onClick={() => setDeleteCandidate(null)}
+              disabled={deletingRecordId === deleteCandidate?.id}
+              className="px-4 py-2 text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-xl font-medium transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={confirmDeleteRecord}
+              disabled={deletingRecordId === deleteCandidate?.id}
+              className="px-4 py-2 bg-red-600 text-white hover:bg-red-700 rounded-xl font-medium transition-colors"
+            >
+              {deletingRecordId === deleteCandidate?.id ? "Deleting..." : "Delete"}
+            </button>
           </div>
-        </div>
-      )}
+        }
+      >
+        <p className="text-slate-600 text-sm">
+          Are you sure you want to permanently delete this medical record? The file, OCR text, and AI metadata will be removed.
+        </p>
+      </Modal>
 
       <SecureFileViewer file={viewerFile} onClose={closeViewer} />
 
@@ -240,33 +309,63 @@ function PatientMedicalRecords() {
           ))}
         </div>
 
-        <form onSubmit={handleRecordUpload} className="mb-8 space-y-4">
-          <div className="grid grid-cols-1 gap-4">
+        <form id="medical-upload" onSubmit={handleRecordUpload} className="mb-8 space-y-4">
+          <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-sm font-medium text-slate-700">
+              Document category
+              <select value={activeTab} onChange={(event) => setActiveTab(event.target.value)} disabled={uploading}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-3">
+                <option value="PRESCRIPTIONS">Prescription</option>
+                <option value="SCANS">Scan</option>
+                <option value="REPORTS">Report</option>
+              </select>
+            </label>
             <input type="text" placeholder="Notes (optional)" value={notes} onChange={(e) => setNotes(e.target.value)} disabled={uploading} className="px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none" />
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <label className="flex items-center justify-center px-4 py-3 border-2 border-dashed border-blue-300 bg-blue-50 text-blue-700 hover:bg-blue-100 hover:border-blue-400 rounded-xl cursor-pointer font-medium transition-colors">
               Upload Image/PDF
-              <input type="file" accept="image/*,.pdf" onChange={(e) => handleFileSelection(e.target.files?.[0])} disabled={uploading} className="sr-only" />
+              <input type="file" accept=".jpg,.jpeg,.png,.webp,.pdf" onChange={(e) => { handleFileSelection(e.target.files?.[0]); e.target.value = ""; }} disabled={uploading} className="sr-only" />
             </label>
             <label className="flex items-center justify-center px-4 py-3 border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 rounded-xl cursor-pointer font-medium transition-colors">
               Camera Capture
-              <input type="file" accept="image/*,.pdf" capture="environment" onChange={(e) => handleFileSelection(e.target.files?.[0])} disabled={uploading} className="sr-only" />
+              <input type="file" accept="image/*" capture="environment" onChange={(e) => { handleFileSelection(e.target.files?.[0]); e.target.value = ""; }} disabled={uploading} className="sr-only" />
             </label>
           </div>
           {recordFile && <p className="p-3 bg-blue-50 text-blue-700 rounded-xl text-sm font-medium">Selected file: {recordFile.name}</p>}
+          <label className="flex items-center gap-2 text-sm text-slate-700">
+            <input type="checkbox" checked={saveWithoutExtraction} disabled={uploading}
+              onChange={(event) => setSaveWithoutExtraction(event.target.checked)} />
+            Save original without extracting medical information
+          </label>
+          {!saveWithoutExtraction && (
+            <label className="flex items-start gap-2 text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deidentifiedAttestation}
+                disabled={uploading}
+                onChange={(event) => setDeidentifiedAttestation(event.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                I confirm this document is synthetic or properly de-identified for external OCR.Space and Gemini AI extraction.
+              </span>
+            </label>
+          )}
           <button type="submit" disabled={uploading} className="w-full px-4 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50 font-medium transition-colors">
-            {uploading ? "Uploading & Analyzing..." : "Save Medical Record"}
+            {uploading ? (saveWithoutExtraction ? "Saving..." : "Uploading & Analyzing...") : "Save Medical Record"}
           </button>
         </form>
 
-        {uploadMessage && <p className="mb-4 p-4 bg-emerald-50 text-emerald-700 rounded-xl">{uploadMessage}</p>}
+        {uploadMessage && <p role="status" className="mb-4 p-4 bg-emerald-50 text-emerald-700 rounded-xl">{uploadMessage}</p>}
         {(recordsError || contextError) && (
           <div className="mb-4 p-4 bg-red-50 text-red-700 rounded-xl">
             <p>{recordsError || contextError}</p>
-            <button type="button" onClick={() => { setRecordsError(""); fetchRecords(true); }} className="mt-3 px-4 py-2 bg-red-100 hover:bg-red-200 rounded-lg text-sm font-medium transition-colors">
-              Retry
-            </button>
+            {recordFile && recordsError ? (
+              <button type="submit" form="medical-upload" disabled={uploading} className="mt-3 rounded-lg bg-red-100 px-4 py-2 text-sm font-medium">Retry upload</button>
+            ) : contextError && (
+              <button type="button" onClick={() => { setRecordsError(""); fetchRecords(true, recordSearch); }} className="mt-3 rounded-lg bg-red-100 px-4 py-2 text-sm font-medium">Retry loading records</button>
+            )}
           </div>
         )}
 
@@ -312,8 +411,10 @@ function PatientMedicalRecords() {
                       searchQuery={recordSearch}
                       onView={handleViewRecord}
                       onDelete={setDeleteCandidate}
+                      onRetryExtraction={handleRetryExtraction}
                       viewing={viewingRecordId === record?.id}
                       deleting={deletingRecordId === record?.id}
+                      retrying={retryingRecordId === record?.id}
                       onRefresh={() => fetchRecords(true)}
                       showDelete
                       allowQr={true}

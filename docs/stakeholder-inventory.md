@@ -1,0 +1,22 @@
+# VRITAN stakeholder inventory
+
+| Stakeholder | Entry and approval | Workspace and authority |
+| --- | --- | --- |
+| Patient | Patient registration or sign-in with verified phone. Unified account can link verified credentials. | Patient dashboard. Own and managed profiles, records, sharing, consent, and appointments. |
+| Doctor | Professional registration, email verification and Super Admin approval. | Doctor workspace. Independent professional profile and license, clinic and approved hospital affiliations, and patient-approved clinical access. |
+| Branch administrator | Hospital representative starts the branch application. Representative and nominated administrator verify by email. Super Admin approves the branch. The administrator uses password setup or claims the invitation through a unified account with the assigned phone verified. | Hospital Portal, scoped to the selected active `branch_admin` membership. Branch details and consultation location, appointment and patient operations, branch documents through the API, and branch laboratory affiliations and diagnostic totals. |
+| Hospital representative | Hospital registration and professional email verification followed by Super Admin approval. Existing `hospital_admin` accounts use their existing sign-in or unified account. | Hospital Portal with an organization-scoped `admin` membership. Legal organization profile, branch onboarding, activation and verification, department and staff administration, doctor affiliation invitations and transfers, and organization analytics. |
+| Laboratory representative | Laboratory application, professional verification and approval. | Laboratory workspace. Affiliation decisions and assigned diagnostic orders, reports, and results. |
+| Pharmacist | Pharmacy application, professional verification and approval. | Pharmacy workspace. Inventory, fulfillment, and scoped dispensing authorization. |
+| Government authority | Government application, professional verification and approval. | Government workspace. Aggregate indicators and approved organizational reporting. |
+| Super Admin | Dedicated administrator sign-in and separate administrator account store. | Governance workspace. Verification, suspensions, audit review and system health. |
+
+## Hospital Portal audit
+
+- **Dashboard and sign-in.** Both approved hospital roles use `/login/hospital` and `/hospital/dashboard`. The old `/org-admin/dashboard` and `/branch-admin/dashboard` bookmarks redirect to the shared dashboard. Hospital module routes under `/org-admin/` retain their links. Account and workspaces identifies each hospital or branch by name.
+- **Authority.** An organization can have multiple branches and several existing representatives. A branch can have multiple active administrators and an administrator can hold multiple branch assignments. The normal approval flow adds an assignment for an eligible existing Branch Admin within the same organization. It keeps concurrent administrators and existing credentials. Suspending a branch disables that workspace even if the administrator can still manage another branch. Organization-wide registries and analytics are outside branch scope.
+- **Representative review.** The representative signs the legal organization application, approves the representative step of branch onboarding, and performs organization-wide configuration and affiliation administration. Retain these accounts and administrative memberships. Changes to their organization-level authority require owner approval.
+- **Clinical access.** The old organization medical-record list and download inferred permission from an appointment and the uploader or laboratory. These routes now require consent addressed to the requesting workspace. Current patient consent identifies a doctor, so representative and branch-administrator requests are denied. Patient-owned records, doctor consent, diagnostic delivery and branch compliance documents use their existing role-specific workflows.
+- **Records and affiliations.** No account consolidation, migration or deletion is required for this change. Doctor transfers end only the selected source affiliation and preserve other affiliations and the doctor account. The old organization-level termination action ends the selected hospital's affiliations and keeps their rows.
+
+See the [architecture](vritan_project_knowledge.md#c-hospital-portal) and [manual acceptance checks](manual-acceptance-testing.md).

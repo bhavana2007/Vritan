@@ -81,6 +81,7 @@ def test_patient_registration_and_duplicate_flow(client, monkeypatch):
     # 2. Register duplicate patient (should return 409 Conflict)
     payload_duplicate = payload.copy()
     payload_duplicate["name"] = "Duplicate Patient"
+    payload_duplicate["firebase_id_token"] = "fresh_duplicate_fixture_token"
     
     response_dup = client.post("/register", json=payload_duplicate)
     assert response_dup.status_code == 409
@@ -122,6 +123,6 @@ def test_patient_login_flow(client, monkeypatch):
     assert reg_resp.status_code == 200
     
     # 3. Try login again (should succeed 200)
-    response_success = client.post("/login/patient-firebase", json=login_payload)
+    response_success = client.post("/login/patient-firebase", json={**login_payload, "firebase_id_token": "fresh_login_fixture_token"})
     assert response_success.status_code == 200
     assert "access_token" in response_success.json()

@@ -1,32 +1,62 @@
-import { Link, useNavigate } from "react-router-dom";
+import VerificationEmailCorrection from "../components/VerificationEmailCorrection";
+import PasswordInput from "../components/PasswordInput";
+import { API_BASE } from "../api";
+import { Link } from "react-router-dom";
 import { useState, useEffect, useCallback, useRef } from "react";
-import { apiClient } from "../api/client";
+import { apiClient, formatApiError } from "../api/client";
+
+// Real-time validation API base
+const validateField = async (endpoint, params, signal) => {
+  const url = `${API_BASE}${endpoint}?${new URLSearchParams(params)}`;
+  const res = await fetch(url, { signal });
+  return res.json();
+};
+
+// Validators per field
+const emailValidator = (email, signal) => validateField("/validate/email", { email }, signal);
+const phoneValidator = (phone, signal) => validateField("/validate/phone", { phone }, signal);
+const orgNameValidator = (name, signal) => validateField("/validate/org-name", { name }, signal);
+const regNumValidator = (reg_number, signal) => validateField("/validate/reg-number", { reg_number }, signal);
 
 // Debounced validation helper
 function useFieldValidation(value, validatorFn, delay = 500) {
   const [state, setState] = useState({ status: "idle", message: "" }); // idle|checking|ok|error
   const timerRef = useRef(null);
+  const requestRef = useRef(null);
+
+  const cancelValidation = useCallback(() => {
+    clearTimeout(timerRef.current);
+    requestRef.current?.abort();
+  }, []);
+
+  useEffect(() => {
+    setState({ status: "idle", message: "" });
+    return cancelValidation;
+  }, [value, cancelValidation]);
 
   const validate = useCallback(async () => {
     const trimmed = (value || "").trim();
     if (!trimmed) { setState({ status: "idle", message: "" }); return; }
+    const controller = new AbortController();
+    requestRef.current = controller;
     setState({ status: "checking", message: "Checking availability…" });
     try {
-      const result = await validatorFn(trimmed);
+      const result = await validatorFn(trimmed, controller.signal);
+      if (controller.signal.aborted) return;
       setState(
         result.available
           ? { status: "ok", message: result.message }
           : { status: "error", message: result.message }
       );
     } catch {
-      setState({ status: "idle", message: "" });
+      if (!controller.signal.aborted) setState({ status: "idle", message: "" });
     }
   }, [value, validatorFn]);
 
   const triggerValidation = useCallback(() => {
-    clearTimeout(timerRef.current);
+    cancelValidation();
     timerRef.current = setTimeout(validate, delay);
-  }, [validate, delay]);
+  }, [validate, delay, cancelValidation]);
 
   return [state, triggerValidation];
 }
@@ -74,8 +104,14 @@ function ProgressBar({ current, steps }) {
   );
 }
 
+const ValidationHint = ({ v }) => {
+  if (v.status === "idle") return null;
+  if (v.status === "checking") return <span style={{ fontSize: 11, color: "#3b82f6", fontWeight: 600 }}>⏳ {v.message}</span>;
+  if (v.status === "ok") return <span style={{ fontSize: 11, color: "#059669", fontWeight: 600 }}>✓ {v.message}</span>;
+  return <span style={{ fontSize: 11, color: "#dc2626", fontWeight: 600 }}>⚠️ {v.message}</span>;
+};
+
 function HospitalRegister() {
-  const navigate = useNavigate();
   const [step, setStep] = useState(1);
   const STEPS = ["Identity", "Location", "Admin Profile", "Documents", "Review"];
 
@@ -106,8 +142,6 @@ function HospitalRegister() {
   const [adminDesignation, setAdminDesignation] = useState("");
   const [adminEmail, setAdminEmail] = useState("");
   const [adminPhone, setAdminPhone] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
 
   // Step 4: Documents (Simulating URLs for demo/file select)
   const [regCertFile, setRegCertFile] = useState(null);
@@ -121,29 +155,17 @@ function HospitalRegister() {
 
   // Status
   const [errorMessage, setErrorMessage] = useState("");
+  const [errorTitle, setErrorTitle] = useState("Registration Error");
   const [successMessage, setSuccessMessage] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   const [otp, setOtp] = useState("");
+  const [emailSent, setEmailSent] = useState(false);
   const [otpVerified, setOtpVerified] = useState(false);
   const [otpLoading, setOtpLoading] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
   const [resendLoading, setResendLoading] = useState(false);
   const [applicationId, setApplicationId] = useState("");
-
-  // Real-time validation API base
-  const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
-  const validateField = async (endpoint, params) => {
-    const url = `${API_BASE}${endpoint}?${new URLSearchParams(params)}`;
-    const res = await fetch(url);
-    return res.json();
-  };
-
-  // Validators per field
-  const emailValidator = useCallback((v) => validateField("/validate/email", { email: v }), [API_BASE]);
-  const phoneValidator = useCallback((v) => validateField("/validate/phone", { phone: v }), [API_BASE]);
-  const orgNameValidator = useCallback((v) => validateField("/validate/org-name", { name: v }), [API_BASE]);
-  const regNumValidator = useCallback((v) => validateField("/validate/reg-number", { reg_number: v }), [API_BASE]);
 
   const [emailValidation, triggerEmailValidation] = useFieldValidation(adminEmail, emailValidator);
   const [phoneValidation, triggerPhoneValidation] = useFieldValidation(adminPhone, phoneValidator);
@@ -161,6 +183,7 @@ function HospitalRegister() {
 
   const handleVerifyOtp = async (e) => {
     e.preventDefault();
+    const otp = String(new FormData(e.currentTarget).get("otp") || "");
     if (otp.length !== 6) {
       setErrorMessage("Please enter a valid 6-digit OTP.");
       return;
@@ -170,32 +193,47 @@ function HospitalRegister() {
     try {
       await apiClient.post("/verify-email-otp", {
         email: adminEmail,
-        otp: otp
+        otp: otp,
+        role: "hospital_admin",
       });
       setOtpVerified(true);
     } catch (err) {
-      setErrorMessage(err.message || "OTP verification failed. Please try again.");
+      const formatted = formatApiError(err, "OTP verification failed. Please try again.");
+      setErrorTitle(formatted.title);
+      setErrorMessage(formatted.message);
     } finally {
       setOtpLoading(false);
     }
   };
 
   const handleResendOtp = async () => {
-    if (resendCooldown > 0) return;
+    if (resendCooldown > 0 || resendLoading) return;
     setErrorMessage("");
+    setErrorTitle("Email Delivery Error");
     setResendLoading(true);
     try {
-      await apiClient.post("/resend-email-otp", { email: adminEmail });
+      const res = await apiClient.post("/resend-email-otp", { email: adminEmail, role: "hospital_admin" });
+      if (res?.email_sent !== true) {
+        setEmailSent(false);
+        if (res?.retry_after) setResendCooldown(res.retry_after);
+        setErrorMessage(res?.email_error || res?.message || "Verification email could not be delivered.");
+        return;
+      }
+      setEmailSent(true);
       setResendCooldown(60);
-      setSuccessMessage("A new OTP has been sent to your email.");
+      setSuccessMessage(res?.message || "A new verification code was sent to your email.");
     } catch (err) {
-      setErrorMessage(err.message || "Resend OTP failed.");
+      const formatted = formatApiError(err, "Resend OTP failed.");
+      if (err.retryAfter) setResendCooldown(err.retryAfter);
+      setEmailSent(false);
+      setErrorTitle(formatted.title);
+      setErrorMessage(formatted.message);
     } finally {
       setResendLoading(false);
     }
   };
 
-  const goNext = () => {
+  const goNext = (fields) => {
     setErrorMessage("");
     if (step === 1) {
       if (!name || !legalName || !regNumber) {
@@ -216,6 +254,9 @@ function HospitalRegister() {
         return;
       }
     } else if (step === 3) {
+      const adminEmail = fields.get("adminEmail");
+      const password = fields.get("password");
+      const confirmPassword = fields.get("confirmPassword");
       if (!adminName || !adminDesignation || !adminEmail || !adminPhone || !password) {
         setErrorMessage("Please fill all administrator fields.");
         return;
@@ -254,12 +295,23 @@ function HospitalRegister() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const fields = new FormData(e.currentTarget);
+    if (step !== 5) return goNext(fields);
+    const adminEmail = String(fields.get("adminEmail") || "").trim().toLowerCase();
+    setAdminEmail(adminEmail);
+    const password = String(fields.get("password") || "");
+    if (password !== fields.get("confirmPassword") || password.length < 8) {
+      setErrorMessage("Check that your passwords match and contain at least 8 characters.");
+      setStep(3);
+      return;
+    }
     if (!acceptDeclaration) {
       setErrorMessage("You must accept the legal declaration before submitting.");
       return;
     }
 
     setErrorMessage("");
+    setErrorTitle("Registration Error");
     setSubmitting(true);
 
     // Simulating file upload base64/mock paths
@@ -287,21 +339,37 @@ function HospitalRegister() {
       admin_email: adminEmail,
       admin_phone: adminPhone,
       password,
-      reg_cert_url: regCertFile ? `/uploads/${regCertFile.name}` : null,
-      hospital_license_url: licenseFile ? `/uploads/${licenseFile.name}` : null,
-      nabh_cert_url: nabhCertFile ? `/uploads/${nabhCertFile.name}` : null,
-      gst_doc_url: gstCertFile ? `/uploads/${gstCertFile.name}` : null,
-      logo_url: logoFile ? `/uploads/${logoFile.name}` : null,
     };
 
     try {
-      const data = await apiClient.post("/register-hospital", payload);
-      setSuccessMessage(data.message || "Registration submitted successfully!");
+      const form = new FormData();
+      form.set("payload", JSON.stringify(payload));
+      for (const [name, file] of Object.entries({ reg_cert: regCertFile, hospital_license: licenseFile,
+        nabh_cert: nabhCertFile, gst_doc: gstCertFile, logo: logoFile })) {
+        if (file) form.set(name, file);
+      }
+      const data = await apiClient.post("/register-hospital", form);
       if (data.application_id) setApplicationId(data.application_id);
-      setResendCooldown(60);
+      setEmailSent(data.email_sent === true);
+      if (data.email_sent !== true) {
+        setSuccessMessage("Registration saved.");
+        setErrorTitle("Email Delivery");
+        setErrorMessage(data.email_error || "The verification email could not be sent. Use Resend OTP below.");
+        setResendCooldown(data.retry_after || 0);
+      } else {
+        setSuccessMessage(data.message || "Registration submitted successfully!");
+        setResendCooldown(60);
+      }
     } catch (err) {
-      console.error(err);
-      setErrorMessage(err.message || "Registration submission failed.");
+      const formatted = formatApiError(err, "Registration submission failed.");
+      if (err?.status === 409 && formatted.message.toLowerCase().includes("pending email verification")) {
+        setEmailSent(false);
+        setSuccessMessage("Resumed your existing pending hospital registration. Verify your email OTP below.");
+        setResendCooldown(0);
+      } else {
+        setErrorTitle(formatted.title);
+        setErrorMessage(formatted.message);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -313,12 +381,7 @@ function HospitalRegister() {
   const selectCls = inputCls + " appearance-none";
 
   // Validation state display helpers
-  const ValidationHint = ({ v }) => {
-    if (v.status === "idle") return null;
-    if (v.status === "checking") return <span style={{ fontSize: 11, color: "#3b82f6", fontWeight: 600 }}>⏳ {v.message}</span>;
-    if (v.status === "ok") return <span style={{ fontSize: 11, color: "#059669", fontWeight: 600 }}>✓ {v.message}</span>;
-    return <span style={{ fontSize: 11, color: "#dc2626", fontWeight: 600 }}>⚠️ {v.message}</span>;
-  };
+
 
   const fieldBorder = (v) =>
     v.status === "error" ? "border-red-400" : v.status === "ok" ? "border-emerald-400" : "border-slate-200";
@@ -370,8 +433,9 @@ function HospitalRegister() {
           )}
 
           {errorMessage && (
-            <div className="mb-6 p-4 bg-rose-50 border-l-4 border-rose-500 rounded-r-xl text-rose-800 text-xs font-semibold">
-              ⚠️ {errorMessage}
+            <div className="mb-6 p-4 bg-rose-50 border-l-4 border-rose-500 rounded-r-xl text-rose-800 text-xs font-semibold space-y-1">
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-rose-900">⚠️ {errorTitle}</div>
+              <p>{errorMessage}</p>
             </div>
           )}
 
@@ -441,14 +505,26 @@ function HospitalRegister() {
                 <div className="text-center space-y-2">
                   <h2 className="text-2xl font-extrabold text-slate-950">Enter Email Verification OTP</h2>
                   <p className="text-slate-600 text-sm max-w-md mx-auto">
-                    A 6-digit verification code has been sent to your administrator email <strong className="text-slate-900">{adminEmail}</strong>.
+                    {emailSent ? "A verification code was sent to " : "Verify the email address for your saved application: "} <strong className="text-slate-900">{adminEmail}</strong>.
                   </p>
                 </div>
 
-                <form onSubmit={handleVerifyOtp} className="space-y-4 max-w-sm mx-auto">
+                {emailSent && successMessage && (
+                  <div role="status" className="max-w-sm mx-auto p-3 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold rounded-xl">
+                    {successMessage}
+                  </div>
+                )}
+
+                {!emailSent && (
+                  <div role="status" className="max-w-sm mx-auto p-3 bg-sky-50 border border-sky-200 text-sky-900 text-xs font-semibold rounded-xl">
+                    {successMessage || "Registration saved, but verification email could not be delivered yet. Click Resend OTP when email delivery is available."}
+                  </div>
+                )}
+
+                <form method="post" onSubmit={handleVerifyOtp} className="space-y-4 max-w-sm mx-auto">
                   <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1 text-center">6-Digit OTP</label>
-                    <input
+                    <label className="block text-xs font-bold text-slate-700 mb-1 text-center" htmlFor="hospital-verification-code">6-Digit OTP</label>
+                    <input id="hospital-verification-code" name="otp" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}"
                       type="text"
                       maxLength={6}
                       required
@@ -478,18 +554,27 @@ function HospitalRegister() {
                     </button>
                   </div>
                 </form>
+                <VerificationEmailCorrection email={adminEmail} role="hospital_admin" onCorrected={(result) => {
+                  const accepted = result.email_sent === true;
+                  setAdminEmail(result.email);
+                  setOtp("");
+                  setEmailSent(accepted);
+                  setSuccessMessage(accepted ? `A verification code was sent to ${result.email}.` : "");
+                  setErrorMessage(accepted ? "" : (result.email_error || "Email updated, but the verification code could not be delivered."));
+                  setResendCooldown(accepted ? 60 : result.retry_after || 0);
+                }} />
               </div>
             )
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-6">
+            <form method="post" onSubmit={handleSubmit} className="space-y-6">
               {/* Step 1 – Identity */}
               {step === 1 && (
                 <div className="space-y-4">
                   <h3 className="text-lg font-bold text-slate-900 border-b pb-2">Organization Identity</h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Organization Display Name *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-name">Organization Display Name *</label>
+                      <input id="hospital-name" name="name" autoComplete="organization"
                         type="text"
                         placeholder="e.g. Apollo Hyderabad"
                         required
@@ -501,8 +586,8 @@ function HospitalRegister() {
                       <div className="mt-1"><ValidationHint v={orgNameValidation} /></div>
                     </div>
                     <div>
-                      <label className={labelCls}>Legal Registered Name *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-legalName">Legal Registered Name *</label>
+                      <input id="hospital-legalName" name="legalName"
                         type="text"
                         placeholder="e.g. Apollo Hospitals Enterprise Ltd"
                         required
@@ -515,8 +600,8 @@ function HospitalRegister() {
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
-                      <label className={labelCls}>Organization Type *</label>
-                      <select
+                      <label className={labelCls} htmlFor="hospital-orgType">Organization Type *</label>
+                      <select id="hospital-orgType" name="orgType"
                         value={orgType}
                         onChange={(e) => setOrgType(e.target.value)}
                         className={selectCls}
@@ -529,8 +614,8 @@ function HospitalRegister() {
                       </select>
                     </div>
                     <div>
-                      <label className={labelCls}>Registration Number *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-regNumber">Registration Number *</label>
+                      <input id="hospital-regNumber" name="regNumber"
                         type="text"
                         placeholder="Reg / Licence No."
                         required
@@ -542,8 +627,8 @@ function HospitalRegister() {
                       <div className="mt-1"><ValidationHint v={regNumValidation} /></div>
                     </div>
                     <div>
-                      <label className={labelCls}>GST Number (Optional)</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-gstNumber">GST Number (Optional)</label>
+                      <input id="hospital-gstNumber" name="gstNumber"
                         type="text"
                         placeholder="22AAAAA0000A1Z5"
                         value={gstNumber}
@@ -555,8 +640,8 @@ function HospitalRegister() {
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
-                      <label className={labelCls}>NABH Accreditation Status</label>
-                      <select
+                      <label className={labelCls} htmlFor="hospital-nabhStatus">NABH Accreditation Status</label>
+                      <select id="hospital-nabhStatus" name="nabhStatus"
                         value={nabhStatus}
                         onChange={(e) => setNabhStatus(e.target.value)}
                         className={selectCls}
@@ -567,8 +652,8 @@ function HospitalRegister() {
                       </select>
                     </div>
                     <div>
-                      <label className={labelCls}>NABL Accreditation Status</label>
-                      <select
+                      <label className={labelCls} htmlFor="hospital-nablStatus">NABL Accreditation Status</label>
+                      <select id="hospital-nablStatus" name="nablStatus"
                         value={nablStatus}
                         onChange={(e) => setNablStatus(e.target.value)}
                         className={selectCls}
@@ -579,8 +664,8 @@ function HospitalRegister() {
                       </select>
                     </div>
                     <div>
-                      <label className={labelCls}>Year Established</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-yearEstablished">Year Established</label>
+                      <input id="hospital-yearEstablished" name="yearEstablished"
                         type="number"
                         placeholder="e.g. 1983"
                         value={yearEstablished}
@@ -591,8 +676,8 @@ function HospitalRegister() {
                   </div>
 
                   <div>
-                    <label className={labelCls}>Official Website</label>
-                    <input
+                    <label className={labelCls} htmlFor="hospital-website">Official Website</label>
+                    <input id="hospital-website" name="website" autoComplete="url"
                       type="url"
                       placeholder="https://hospital.com"
                       value={website}
@@ -609,8 +694,8 @@ function HospitalRegister() {
                   <h3 className="text-lg font-bold text-slate-900 border-b pb-2">Physical Location</h3>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
-                      <label className={labelCls}>Country *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-country">Country *</label>
+                      <input id="hospital-country" name="country" autoComplete="country-name"
                         type="text"
                         required
                         value={country}
@@ -619,8 +704,8 @@ function HospitalRegister() {
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>State *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-state">State *</label>
+                      <input id="hospital-state" name="state" autoComplete="address-level1"
                         type="text"
                         placeholder="e.g. Telangana"
                         required
@@ -630,8 +715,8 @@ function HospitalRegister() {
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>District</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-district">District</label>
+                      <input id="hospital-district" name="district" autoComplete="address-level2"
                         type="text"
                         placeholder="e.g. Hyderabad"
                         value={district}
@@ -643,8 +728,8 @@ function HospitalRegister() {
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                     <div>
-                      <label className={labelCls}>City / Town *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-city">City / Town *</label>
+                      <input id="hospital-city" name="city" autoComplete="address-level2"
                         type="text"
                         placeholder="e.g. Jubilee Hills"
                         required
@@ -654,8 +739,8 @@ function HospitalRegister() {
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Mandal / Taluk</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-mandal">Mandal / Taluk</label>
+                      <input id="hospital-mandal" name="mandal"
                         type="text"
                         placeholder="e.g. Khairatabad"
                         value={mandal}
@@ -664,8 +749,8 @@ function HospitalRegister() {
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>PIN Code *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-pincode">PIN Code *</label>
+                      <input id="hospital-pincode" name="pincode" autoComplete="postal-code"
                         type="text"
                         placeholder="e.g. 500033"
                         required
@@ -677,8 +762,8 @@ function HospitalRegister() {
                   </div>
 
                   <div>
-                    <label className={labelCls}>Complete Physical Address *</label>
-                    <textarea
+                    <label className={labelCls} htmlFor="hospital-address">Complete Physical Address *</label>
+                    <textarea id="hospital-address" name="address" autoComplete="street-address"
                       placeholder="Street, Landmark, Building Number..."
                       required
                       value={address}
@@ -689,8 +774,8 @@ function HospitalRegister() {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Google Maps Latitude (Optional)</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-latitude">Google Maps Latitude (Optional)</label>
+                      <input id="hospital-latitude" name="latitude"
                         type="text"
                         placeholder="17.4321"
                         value={latitude}
@@ -699,8 +784,8 @@ function HospitalRegister() {
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Google Maps Longitude (Optional)</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-longitude">Google Maps Longitude (Optional)</label>
+                      <input id="hospital-longitude" name="longitude"
                         type="text"
                         placeholder="78.4321"
                         value={longitude}
@@ -713,27 +798,26 @@ function HospitalRegister() {
               )}
 
               {/* Step 3 – Administrator Profile */}
-              {step === 3 && (
-                <div className="space-y-4">
+              <div hidden={step !== 3} className="space-y-4">
                   <h3 className="text-lg font-bold text-slate-900 border-b pb-2">Primary Administrator</h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Full Name *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-adminName">Full Name *</label>
+                      <input id="hospital-adminName" name="adminName" autoComplete="name"
                         type="text"
                         placeholder="e.g. Dr. Ramesh Kumar"
-                        required
+                        required={step === 3}
                         value={adminName}
                         onChange={(e) => setAdminName(e.target.value)}
                         className={inputCls}
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Designation *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-adminDesignation">Designation *</label>
+                      <input id="hospital-adminDesignation" name="adminDesignation" autoComplete="organization-title"
                         type="text"
                         placeholder="e.g. Medical Director / Chief Administrator"
-                        required
+                        required={step === 3}
                         value={adminDesignation}
                         onChange={(e) => setAdminDesignation(e.target.value)}
                         className={inputCls}
@@ -743,11 +827,11 @@ function HospitalRegister() {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Official Email *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-adminEmail">Official Email *</label>
+                      <input id="hospital-adminEmail" name="adminEmail" autoComplete="email"
                         type="email"
                         placeholder="admin@hospital.com"
-                        required
+                        required={step === 3}
                         value={adminEmail}
                         onChange={(e) => setAdminEmail(e.target.value)}
                         onBlur={triggerEmailValidation}
@@ -756,11 +840,11 @@ function HospitalRegister() {
                       <div className="mt-1"><ValidationHint v={emailValidation} /></div>
                     </div>
                     <div>
-                      <label className={labelCls}>Mobile Number *</label>
-                      <input
+                      <label className={labelCls} htmlFor="hospital-adminPhone">Mobile Number *</label>
+                      <input id="hospital-adminPhone" name="adminPhone" autoComplete="tel"
                         type="tel"
                         placeholder="+91 XXXXXXXXXX"
-                        required
+                        required={step === 3}
                         value={adminPhone}
                         onChange={(e) => setAdminPhone(e.target.value)}
                         onBlur={triggerPhoneValidation}
@@ -772,30 +856,25 @@ function HospitalRegister() {
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
-                      <label className={labelCls}>Password *</label>
-                      <input
-                        type="password"
+                      <label className={labelCls} htmlFor="hospital-password">Password *</label>
+                      <PasswordInput id="hospital-password" name="password" autoComplete="new-password"
+                        minLength={8} maxLength={128}
                         placeholder="••••••••"
-                        required
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
+                        required={step === 3}
                         className={inputCls}
                       />
                     </div>
                     <div>
-                      <label className={labelCls}>Confirm Password *</label>
-                      <input
-                        type="password"
+                      <label className={labelCls} htmlFor="hospital-confirmPassword">Confirm Password *</label>
+                      <PasswordInput id="hospital-confirmPassword" name="confirmPassword" autoComplete="new-password"
+                        minLength={8} maxLength={128}
                         placeholder="••••••••"
-                        required
-                        value={confirmPassword}
-                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        required={step === 3}
                         className={inputCls}
                       />
                     </div>
                   </div>
                 </div>
-              )}
 
               {/* Step 4 – Document Uploads */}
               {step === 4 && (
@@ -913,8 +992,7 @@ function HospitalRegister() {
 
                 {step < STEPS.length ? (
                   <button
-                    type="button"
-                    onClick={goNext}
+                    type="submit"
                     className="px-8 py-3 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-colors shadow-sm"
                   >
                     Next →

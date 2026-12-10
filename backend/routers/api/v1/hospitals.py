@@ -7,6 +7,7 @@ from database import get_db
 from models import User
 from security import get_current_user
 from org_models import Organization, Branch, Department
+from services.location_service import branch_location_payload
 from utils.responses import success_response, error_response
 
 router = APIRouter(prefix="/api/v1/hospitals", tags=["Hospitals"])
@@ -87,10 +88,12 @@ def search_hospitals(
             "departments": list(set(departments)),
             "branches": [
                 {
+                    "id": b.id,
                     "branch_uid": b.branch_uid,
                     "name": b.name,
-                    "city": org.city or "",
-                    "address": b.address or ""
+                    "city": b.city or org.city or "",
+                    "address": b.address or "",
+                    "location": branch_location_payload(b, org),
                 } for b in branches
             ]
         })

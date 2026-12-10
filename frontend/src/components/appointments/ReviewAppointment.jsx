@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { appointmentsApi } from '../../api/appointments';
+import LocationActions from '../LocationActions';
 
 const ReviewAppointment = ({ data, onNext, onBack }) => {
     const [isSubmitting, setIsSubmitting] = useState(false);
@@ -94,11 +95,29 @@ const ReviewAppointment = ({ data, onNext, onBack }) => {
                             <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Hospital</p>
                             <p className="font-bold text-slate-900 text-lg">{data.hospital?.name || 'Hospital Name'}</p>
                             <p className="text-sm font-medium text-slate-600 mt-1">{data.branch?.name || 'Branch'}</p>
+                            {(data.branch?.location || data.hospital?.location) && (
+                                <div className="mt-2">
+                                    <LocationActions
+                                        location={data.branch?.location || data.hospital?.location}
+                                        title={data.branch?.name || data.hospital?.name}
+                                        compact
+                                    />
+                                </div>
+                            )}
                         </div>
                     ) : (
                         <div>
                             <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">Consultation Mode / Location</p>
                             <p className="font-bold text-slate-900 text-lg">{data.appointment_type}</p>
+                            {data.appointment_type === 'Independent Clinic' && data.doctor?.location && (
+                                <div className="mt-2">
+                                    <LocationActions
+                                        location={data.doctor.location}
+                                        title={data.doctor?.clinic_name || data.doctor?.full_name}
+                                        compact
+                                    />
+                                </div>
+                            )}
                             <p className="text-sm font-medium text-slate-600 mt-1">
                                 {data.appointment_type === 'Independent Clinic' 
                                     ? (data.doctor?.clinic_name || data.doctor?.clinic_address || 'Doctor\'s Clinic') 

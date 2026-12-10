@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { appointmentsApi } from '../../api/appointments';
+import LocationActions from '../LocationActions';
 
 const HospitalSearch = ({ onNext }) => {
     const [searchTerm, setSearchTerm] = useState('');
@@ -120,12 +121,17 @@ const HospitalSearch = ({ onNext }) => {
                                 <div className="space-y-2 mb-4 flex-1">
                                     <p className="text-slate-600 text-sm flex items-start gap-2">
                                         <span className="shrink-0">📍</span> 
-                                        <span>{hospital.address || "Address not provided"}</span>
+                                        <span>{hospital.location?.full_address || hospital.address || "Address not provided"}</span>
                                     </p>
                                     <p className="text-slate-600 text-sm flex items-start gap-2">
                                         <span className="shrink-0">📞</span> 
                                         <span>{hospital.phone || "Phone not provided"}</span>
                                     </p>
+                                    {hospital.location && (
+                                        <div onClick={(e) => e.stopPropagation()} className="pt-1">
+                                            <LocationActions location={hospital.location} title={hospital.name} compact />
+                                        </div>
+                                    )}
                                 </div>
                                 
                                 <div className="mt-auto pt-4 border-t border-slate-100 flex justify-end">

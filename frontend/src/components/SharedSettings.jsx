@@ -1,3 +1,6 @@
+import AccountPasswordForm from "./AccountPasswordForm";
+import StakeholderGoogleSecurity from "./StakeholderGoogleSecurity";
+import { API_BASE } from "../api";
 import { useState, useEffect } from "react";
 import api from "../services/api";
 
@@ -38,7 +41,7 @@ function SharedSettings({ userRole, userProfile, onUpdate }) {
     const fetchScheduleData = async () => {
       setIsLoadingSchedule(true);
       try {
-        const availRes = await fetch(`${import.meta.env.VITE_API_URL || "http://localhost:8000"}/doctor/availability`, {
+        const availRes = await fetch(`${API_BASE}/doctor/availability`, {
           headers: { "Authorization": `Bearer ${localStorage.getItem("token") || ""}` }
         });
         const availData = await availRes.json();
@@ -54,7 +57,7 @@ function SharedSettings({ userRole, userProfile, onUpdate }) {
           setSlotDuration(availData[0].slot_duration_minutes);
         }
 
-        const settingsRes = await fetch(`${import.meta.env.VITE_API_URL || "http://localhost:8000"}/doctor/profile-settings`, {
+        const settingsRes = await fetch(`${API_BASE}/doctor/profile-settings`, {
           headers: { "Authorization": `Bearer ${localStorage.getItem("token") || ""}` }
         });
         const settingsData = await settingsRes.json();
@@ -66,7 +69,7 @@ function SharedSettings({ userRole, userProfile, onUpdate }) {
           setCancelHours(settingsData.cancellation_notice_hours);
         }
 
-        const excRes = await fetch(`${import.meta.env.VITE_API_URL || "http://localhost:8000"}/doctor/availability/exceptions`, {
+        const excRes = await fetch(`${API_BASE}/doctor/availability/exceptions`, {
           headers: { "Authorization": `Bearer ${localStorage.getItem("token") || ""}` }
         });
         const excData = await excRes.json();
@@ -98,7 +101,7 @@ function SharedSettings({ userRole, userProfile, onUpdate }) {
           slot_duration_minutes: parseInt(slotDuration)
         }));
 
-      await fetch(`${import.meta.env.VITE_API_URL || "http://localhost:8000"}/doctor/availability`, {
+      await fetch(`${API_BASE}/doctor/availability`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -107,7 +110,7 @@ function SharedSettings({ userRole, userProfile, onUpdate }) {
         body: JSON.stringify({ availabilities })
       });
 
-      await fetch(`${import.meta.env.VITE_API_URL || "http://localhost:8000"}/doctor/profile-settings`, {
+      await fetch(`${API_BASE}/doctor/profile-settings`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
@@ -135,7 +138,7 @@ function SharedSettings({ userRole, userProfile, onUpdate }) {
       setError("");
       setSuccessMessage("");
 
-      await fetch(`${import.meta.env.VITE_API_URL || "http://localhost:8000"}/doctor/availability/exceptions`, {
+      await fetch(`${API_BASE}/doctor/availability/exceptions`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -150,7 +153,7 @@ function SharedSettings({ userRole, userProfile, onUpdate }) {
       });
 
       // Reload exceptions
-      const excRes = await fetch(`${import.meta.env.VITE_API_URL || "http://localhost:8000"}/doctor/availability/exceptions`, {
+      const excRes = await fetch(`${API_BASE}/doctor/availability/exceptions`, {
         headers: { "Authorization": `Bearer ${localStorage.getItem("token") || ""}` }
       });
       const excData = await excRes.json();
@@ -163,29 +166,6 @@ function SharedSettings({ userRole, userProfile, onUpdate }) {
     } catch (err) {
       console.error(err);
       setError("Failed to add leave/exception.");
-    }
-  };
-
-  const handlePasswordChange = async (e) => {
-    e.preventDefault();
-    const currentPassword = e.target.currentPassword.value;
-    const newPassword = e.target.newPassword.value;
-    const confirmPassword = e.target.confirmPassword.value;
-
-    if (newPassword !== confirmPassword) {
-      setError("Passwords do not match");
-      return;
-    }
-
-    try {
-      setError("");
-      setSuccessMessage("");
-      // Using existing auth logic for password change - just a mock for now
-      // await api.post(`/${userRole}/change-password`, { currentPassword, newPassword });
-      setSuccessMessage("Password changed successfully.");
-      e.target.reset();
-    } catch (err) {
-      setError(err.response?.data?.detail || "Failed to change password.");
     }
   };
 
@@ -259,43 +239,16 @@ function SharedSettings({ userRole, userProfile, onUpdate }) {
         )}
 
         {activeTab === "account" && (
-          <div className="max-w-xl">
-            <h3 className="text-lg font-semibold text-slate-900 mb-6">Change Password</h3>
-            <form onSubmit={handlePasswordChange} className="space-y-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Current Password</label>
-                <input
-                  type="password"
-                  name="currentPassword"
-                  required
-                  className="w-full px-4 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">New Password</label>
-                <input
-                  type="password"
-                  name="newPassword"
-                  required
-                  className="w-full px-4 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
-                />
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Confirm New Password</label>
-                <input
-                  type="password"
-                  name="confirmPassword"
-                  required
-                  className="w-full px-4 py-2 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
-                />
-              </div>
-              <button
-                type="submit"
-                className="px-6 py-2 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium"
-              >
-                Update Password
-              </button>
-            </form>
+          <div className="max-w-xl space-y-8">
+            <div>
+              <h3 className="text-lg font-semibold text-slate-900 mb-6">Change Password</h3>
+              <AccountPasswordForm />
+            </div>
+            <div className="border-t border-slate-200 pt-6">
+              <h3 className="text-lg font-semibold text-slate-900 mb-2">Account &amp; Security</h3>
+              <p className="text-sm text-slate-500 mb-4">Manage your linked Google sign-in method.</p>
+              <StakeholderGoogleSecurity />
+            </div>
           </div>
         )}
 

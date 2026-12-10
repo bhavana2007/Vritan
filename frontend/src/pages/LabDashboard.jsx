@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { API_BASE, parseFastApiDetail } from "../api";
 import { useAuth } from "../hooks/useAuth";
+import { diagnosticStatuses, diagnosticsApi } from "../api/diagnostics";
 import LabSidebar from "../components/LabSidebar";
 
 function LabDashboard() {
@@ -11,6 +12,15 @@ function LabDashboard() {
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [workflow, setWorkflow] = useState(null);
+
+  useEffect(() => {
+    let current = true;
+    diagnosticsApi.queue()
+      .then(({ counts }) => { if (current) setWorkflow({ counts }); })
+      .catch(({ message }) => { if (current) setWorkflow({ error: message }); });
+    return () => { current = false; };
+  }, []);
 
   useEffect(() => {
     async function fetchStats() {
@@ -62,10 +72,10 @@ function LabDashboard() {
               <p className="mt-2 text-slate-600">Secure Laboratory Report Uploading & AI Auditing Hub</p>
             </div>
             <button
-              onClick={() => navigate("/lab/patients")}
+              onClick={() => navigate("/lab/queue")}
               className="px-6 py-3 bg-teal-600 text-white rounded-xl hover:bg-teal-700 hover:scale-[1.02] active:scale-[0.98] transition-all font-medium shadow-sm flex items-center gap-2"
             >
-              <span>+</span> Upload Diagnostic Report
+              Open diagnostic order queue
             </button>
           </div>
 
@@ -74,6 +84,14 @@ function LabDashboard() {
               {error}
             </div>
           )}
+          <section className="mb-6 space-y-2" aria-label="Diagnostic orders">
+            <h2 className="font-semibold">Diagnostic orders</h2>
+            {!workflow && <p role="status">Loading diagnostic orders…</p>}
+            {workflow?.error && <p role="alert" className="text-red-800">{workflow.error}</p>}
+            {workflow?.counts && <ul className="flex flex-wrap gap-2">
+              {diagnosticStatuses.map((status) => <li key={status} className="rounded border bg-white p-2 text-sm">{status} {workflow.counts[status] || 0}</li>)}
+            </ul>}
+          </section>
 
           {/* Stats Grid */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-6 mb-8">
@@ -95,7 +113,9 @@ function LabDashboard() {
             </div>
             <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm transition-all hover:shadow-md">
               <p className="text-sm font-medium text-slate-500 uppercase">AI Success Rate</p>
-              <p className="text-3xl font-bold text-teal-600 mt-2">{stats?.success_rate ?? 100}%</p>
+              <p className="text-3xl font-bold text-teal-600 mt-2">
+                {stats?.success_rate == null ? "—" : `${stats.success_rate}%`}
+              </p>
             </div>
           </div>
 

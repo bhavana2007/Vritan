@@ -1,17 +1,27 @@
 import React from "react";
+import Modal from "../../../components/ui/Modal";
 
-export function ConfirmationModal({ isOpen, title, message, onConfirm, onCancel, confirmText = "Confirm", cancelText = "Cancel", isProcessing = false }) {
-  if (!isOpen) return null;
-
+export function ConfirmationModal({
+  isOpen,
+  title,
+  message,
+  onConfirm,
+  onCancel,
+  confirmText = "Confirm",
+  cancelText = "Cancel",
+  isProcessing = false,
+}) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-sm p-4">
-      <div className="bg-white rounded-2xl max-w-md w-full shadow-2xl p-6 border border-slate-100 flex flex-col gap-4 animate-in fade-in zoom-in-95 duration-150">
-        <div>
-          <h3 className="text-base font-extrabold text-slate-900">{title}</h3>
-          <p className="text-xs text-slate-500 mt-2 font-medium leading-relaxed">{message}</p>
-        </div>
-
-        <div className="flex items-center justify-end gap-2.5 mt-2">
+    <Modal
+      isOpen={Boolean(isOpen)}
+      onClose={() => {
+        if (!isProcessing) onCancel?.();
+      }}
+      title={title}
+      size="md"
+      closeLabel={cancelText}
+      footer={
+        <div className="flex items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={onCancel}
@@ -29,7 +39,9 @@ export function ConfirmationModal({ isOpen, title, message, onConfirm, onCancel,
             {isProcessing ? "Processing..." : confirmText}
           </button>
         </div>
-      </div>
-    </div>
+      }
+    >
+      <p className="text-xs text-slate-600 font-medium leading-relaxed">{message}</p>
+    </Modal>
   );
 }

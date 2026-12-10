@@ -1,24 +1,10 @@
+import VerificationEmailCorrection from "../components/VerificationEmailCorrection";
+import PasswordInput from "../components/PasswordInput";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useState, useEffect } from "react";
-import { apiClient } from "../api/client";
+import { apiClient, formatApiError } from "../api/client";
 
-const normalizeError = (err, fallback) => {
-  if (!err) return fallback;
-  const payload = err?.data?.detail || err?.response?.data?.detail || err?.detail || err?.data?.message || err?.response?.data?.message || err?.message;
-  
-  if (!payload) return fallback;
-  if (typeof payload === "string") return payload;
-  if (Array.isArray(payload)) {
-    return payload.map(e => {
-      if (typeof e === "string") return e;
-      return e?.msg || e?.message || "Validation error";
-    }).join(" • ");
-  }
-  if (typeof payload === "object") {
-    return payload.msg || payload.message || "An unexpected error occurred.";
-  }
-  return fallback;
-};
+const normalizeError = (err, fallback) => formatApiError(err, fallback).message;
 
 /**
  * Register.jsx — Enterprise Registration for Doctor, Hospital, Pharmacy, Government.
@@ -27,6 +13,47 @@ const normalizeError = (err, fallback) => {
  * Each registration page belongs to exactly one stakeholder.
  * There is NO role selector — the stakeholder is determined by the URL route parameter.
  */
+const StepIndicator = ({ currentStep }) => {
+  const steps = [
+    { id: "form", label: "Registration Details" },
+    { id: "otp", label: "Email Verification" },
+    { id: "approval", label: "Admin Approval" }
+  ];
+
+  return (
+    <div className="flex items-center justify-between max-w-md mx-auto mb-8 font-sans">
+      {steps.map((s, idx) => {
+        const isCompleted =
+          (currentStep === "otp" && idx === 0) ||
+          (currentStep === "approval" && (idx === 0 || idx === 1));
+        const isActive = currentStep === s.id;
+
+        return (
+          <div key={s.id} className="flex-1 flex items-center">
+            <div className="flex flex-col items-center flex-1 relative">
+              <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold transition-all border-2 ${
+                isCompleted ? "bg-emerald-600 border-emerald-600 text-white" :
+                isActive ? "bg-emerald-50 border-emerald-600 text-emerald-700 shadow-sm" :
+                "bg-slate-100 border-slate-200 text-slate-400"
+              }`}>
+                {isCompleted ? "✓" : idx + 1}
+              </div>
+              <span className={`text-[10px] font-bold mt-2 truncate max-w-[90px] ${isActive ? "text-emerald-800" : "text-slate-400"}`}>
+                {s.label}
+              </span>
+            </div>
+            {idx < steps.length - 1 && (
+              <div className={`h-0.5 flex-1 -mt-5 transition-all ${
+                isCompleted ? "bg-emerald-600" : "bg-slate-200"
+              }`} />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
 function Register() {
   const params = useParams();
   const [searchParams] = useSearchParams();
@@ -36,8 +63,18 @@ function Register() {
 
   const inviteToken = searchParams.get("invite");
 
+  // Shared
+  const name = "";
+  const [email, setEmail] = useState("");
+  const phone = "";
+  const [errorMessage, setErrorMessage] = useState("");
+  const [errorTitle, setErrorTitle] = useState("Registration Error");
+  const [vritanIdGenerated, setVritanIdGenerated] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+
   // Validate Invitation Token on Mount and redirect to the correct role onboarding
   useEffect(() => {
+    let active = true;
     const validateAndRoute = async () => {
       if (!inviteToken) {
         // Standard redirect if no invite token
@@ -51,7 +88,7 @@ function Register() {
 
       try {
         const res = await apiClient.post("/organizations/invitations/validate", { token: inviteToken });
-        if (res.valid) {
+        if (active && res.valid) {
           const targetRole = res.role || "doctor";
           if (["doctor", "patient", "hospital"].includes(targetRole)) {
             navigate(`/register/${targetRole}?invite=${inviteToken}`, { replace: true });
@@ -64,49 +101,34 @@ function Register() {
           }
         }
       } catch (err) {
-        setErrorMessage(normalizeError(err, "Invalid or expired invitation link."));
+        if (active) setErrorMessage(normalizeError(err, "Invalid or expired invitation link."));
       }
     };
 
     validateAndRoute();
+    return () => { active = false; };
   }, [inviteToken, role, navigate]);
-
-  // Shared
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [phone, setPhone] = useState("");
-  const [password, setPassword] = useState("");
-  const [errorMessage, setErrorMessage] = useState("");
-  const [successMessage, setSuccessMessage] = useState("");
-  const [vritanIdGenerated, setVritanIdGenerated] = useState("");
-  const [submitting, setSubmitting] = useState(false);
 
   // OTP Wizard Steps
   const [step, setStep] = useState("form"); // "form", "otp", "approval"
   const [registeredEmail, setRegisteredEmail] = useState("");
   const [otpCode, setOtpCode] = useState("");
+  const [emailSent, setEmailSent] = useState(false);
   const [otpVerifying, setOtpVerifying] = useState(false);
+  const [resendingOtp, setResendingOtp] = useState(false);
   const [otpError, setOtpError] = useState("");
+  const [otpInfo, setOtpInfo] = useState("");
   const [otpSuccess, setOtpSuccess] = useState("");
   const [resendCountdown, setResendCountdown] = useState(0);
 
   // Doctor Scenarios
-  const [doctorScenario, setDoctorScenario] = useState("registered");
-  const [hospitalVritanId, setHospitalVritanId] = useState("");
-  const [unregisteredHospitalName, setUnregisteredHospitalName] = useState("");
-  const [unregisteredHospitalAddress, setUnregisteredHospitalAddress] = useState("");
-  const [practiceType, setPracticeType] = useState("Private Clinic");
-  const [clinicName, setClinicName] = useState("");
-  const [medicalLicenseNumber, setMedicalLicenseNumber] = useState("");
-  const [specialization, setSpecialization] = useState("");
-  const [yearsOfExperience, setYearsOfExperience] = useState("");
-
-  // Hospital Fields
-  const [hospitalName, setHospitalName] = useState("");
-  const [regNumber, setRegNumber] = useState("");
-  const [licenseNumber, setLicenseNumber] = useState("");
-  const [city, setCity] = useState("");
-  const [state, setState] = useState("");
+  const doctorScenario = "registered";
+  const hospitalVritanId = "";
+  const unregisteredHospitalName = "";
+  const clinicName = "";
+  const medicalLicenseNumber = "";
+  const specialization = "";
+  const yearsOfExperience = "";
 
   // Pharmacy Fields
   const [pharmacyName, setPharmacyName] = useState("");
@@ -154,52 +176,81 @@ function Register() {
     return () => clearTimeout(timer);
   }, [resendCountdown]);
 
+  const apiRole = role === "laboratory" || role === "lab"
+    ? "lab_tech"
+    : role === "government"
+    ? "government_authority"
+    : role === "pharmacy"
+    ? "pharmacist"
+    : role;
+
   const handleVerifyOtp = async (e) => {
     e.preventDefault();
+    const otpCode = String(new FormData(e.currentTarget).get("otp") || "");
     if (otpCode.length !== 6) {
       setOtpError("Please enter the 6-digit OTP code.");
       return;
     }
     setOtpVerifying(true);
     setOtpError("");
+    setOtpInfo("");
     setOtpSuccess("");
     try {
       await apiClient.post("/verify-email-otp", {
         email: registeredEmail.trim().toLowerCase(),
-        otp: otpCode.trim()
+        otp: otpCode.trim(),
+        role: apiRole,
       });
       setStep("approval");
     } catch (err) {
-      setOtpError(normalizeError(err, "Invalid or expired OTP code."));
+      const formatted = formatApiError(err, "Invalid or expired OTP code.");
+      setOtpError(`${formatted.title}: ${formatted.message}`);
     } finally {
       setOtpVerifying(false);
     }
   };
 
   const handleResendOtp = async () => {
-    if (resendCountdown > 0) return;
+    if (resendCountdown > 0 || resendingOtp) return;
+    setResendingOtp(true);
     setOtpError("");
+    setOtpInfo("");
     setOtpSuccess("");
     try {
-      await apiClient.post("/resend-email-otp", {
-        email: registeredEmail.trim().toLowerCase()
+      const res = await apiClient.post("/resend-email-otp", {
+        email: registeredEmail.trim().toLowerCase(),
+        role: apiRole,
       });
-      setOtpSuccess("A new OTP code has been sent to your email.");
+      if (res?.email_sent !== true) {
+        setEmailSent(false);
+        if (res?.retry_after) setResendCountdown(res.retry_after);
+        setOtpError(res?.email_error || res?.message || "Verification email could not be delivered.");
+        return;
+      }
+      setEmailSent(true);
+      setOtpSuccess(res?.message || "A new verification code was sent to your email.");
       setResendCountdown(60);
     } catch (err) {
-      setOtpError(normalizeError(err, "Failed to resend OTP."));
+      const formatted = formatApiError(err, "Failed to resend OTP.");
+      if (err.retryAfter) setResendCountdown(err.retryAfter);
+      setEmailSent(false);
+      setOtpError(`${formatted.title}: ${formatted.message}`);
+    } finally {
+      setResendingOtp(false);
     }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const fields = new FormData(e.currentTarget);
+    const regEmail = String(fields.get("email") || email).trim().toLowerCase();
+    const password = String(fields.get("password") || "");
     setSubmitting(true);
     setErrorMessage("");
-    setSuccessMessage("");
+    setErrorTitle("Registration Error");
     setVritanIdGenerated("");
 
     try {
-      const regEmail = email.trim().toLowerCase();
       let res;
 
       if (role === "pharmacy") {
@@ -259,55 +310,38 @@ function Register() {
       }
 
       setRegisteredEmail(regEmail);
-      setSuccessMessage(res?.message || "Registration completed successfully! Please verify your email.");
+      setOtpCode("");
+      setOtpInfo("");
+      setOtpError("");
+      setOtpSuccess("");
+      setEmailSent(res?.email_sent === true);
+      setResendCountdown(res?.email_sent ? 60 : res?.retry_after || 0);
+      if (res?.email_sent === true) {
+        setOtpSuccess(res?.message || "A verification code was sent to your email.");
+      } else {
+        setOtpError(res?.email_error || "Registration saved. The verification email could not be sent.");
+      }
       setStep("otp");
     } catch (err) {
-      setErrorMessage(normalizeError(err, "Registration failed. Please check inputs."));
+      const formatted = formatApiError(err, "Registration failed. Please check inputs.");
+      if (err?.status === 409 && formatted.message.toLowerCase().includes("pending email verification")) {
+        setRegisteredEmail(regEmail);
+        setOtpCode("");
+        setEmailSent(false);
+        setOtpError("");
+        setOtpSuccess("");
+        setOtpInfo("An existing pending application was found for this email. Resume verification by entering your 6-digit OTP or clicking Resend Verification Email OTP below.");
+        setStep("otp");
+        return;
+      }
+      setErrorTitle(formatted.title);
+      setErrorMessage(formatted.message);
     } finally {
       setSubmitting(false);
     }
   };
 
-  const StepIndicator = ({ currentStep }) => {
-    const steps = [
-      { id: "form", label: "Registration Details" },
-      { id: "otp", label: "Email Verification" },
-      { id: "approval", label: "Admin Approval" }
-    ];
 
-    return (
-      <div className="flex items-center justify-between max-w-md mx-auto mb-8 font-sans">
-        {steps.map((s, idx) => {
-          const isCompleted = 
-            (currentStep === "otp" && idx === 0) || 
-            (currentStep === "approval" && (idx === 0 || idx === 1));
-          const isActive = currentStep === s.id;
-          
-          return (
-            <div key={s.id} className="flex-1 flex items-center">
-              <div className="flex flex-col items-center flex-1 relative">
-                <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold transition-all border-2 ${
-                  isCompleted ? "bg-emerald-600 border-emerald-600 text-white" :
-                  isActive ? "bg-emerald-50 border-emerald-600 text-emerald-700 shadow-sm" :
-                  "bg-slate-100 border-slate-200 text-slate-400"
-                }`}>
-                  {isCompleted ? "✓" : idx + 1}
-                </div>
-                <span className={`text-[10px] font-bold mt-2 truncate max-w-[90px] ${isActive ? "text-emerald-800" : "text-slate-400"}`}>
-                  {s.label}
-                </span>
-              </div>
-              {idx < steps.length - 1 && (
-                <div className={`h-0.5 flex-1 -mt-5 transition-all ${
-                  isCompleted ? "bg-emerald-600" : "bg-slate-200"
-                }`} />
-              )}
-            </div>
-          );
-        })}
-      </div>
-    );
-  };
 
   // Don't render anything for patient — they get redirected
   if (role === "patient") return null;
@@ -343,38 +377,44 @@ function Register() {
             </div>
 
             {errorMessage && (
-              <div className="p-4 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl space-y-1">
+              <div className="p-4 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl space-y-2">
                 <div className="flex items-center gap-1.5 text-red-800 font-extrabold uppercase text-[10px] tracking-wider">
-                  <span>⚠️</span> Registration Error
+                  <span>⚠️</span> {errorTitle}
                 </div>
                 <p className="leading-relaxed">{errorMessage}</p>
+                {errorMessage.toLowerCase().includes("account") && (
+                  <div className="flex flex-wrap gap-3 text-emerald-800 underline">
+                    <Link to="/account">Sign in to your Vritan account to add this role</Link>
+                    <Link to="/login">Sign in / Recover pending verification</Link>
+                  </div>
+                )}
               </div>
             )}
 
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form method="post" onSubmit={handleSubmit} className="space-y-4">
               {/* Pharmacy */}
               {role === "pharmacy" && (
                 <div className="space-y-3 p-4 bg-slate-50 rounded-xl border border-slate-200">
                   <h3 className="text-sm font-bold text-slate-900">Pharmacy Details</h3>
                   <div>
-                    <label className={labelCls}>Pharmacy Name <span className="text-red-500">*</span></label>
-                    <input type="text" required value={pharmacyName} onChange={(e) => setPharmacyName(e.target.value)} className={inputCls} />
+                    <label className={labelCls} htmlFor="stakeholder-pharmacyName">Pharmacy Name <span className="text-red-500">*</span></label>
+                    <input id="stakeholder-pharmacyName" name="pharmacyName" autoComplete="organization" type="text" required value={pharmacyName} onChange={(e) => setPharmacyName(e.target.value)} className={inputCls} />
                   </div>
                   <div>
-                    <label className={labelCls}>Drug License Number <span className="text-red-500">*</span></label>
-                    <input type="text" required value={pharmacyLicense} onChange={(e) => setPharmacyLicense(e.target.value)} className={inputCls} />
+                    <label className={labelCls} htmlFor="stakeholder-pharmacyLicense">Drug License Number <span className="text-red-500">*</span></label>
+                    <input id="stakeholder-pharmacyLicense" name="pharmacyLicense" type="text" required value={pharmacyLicense} onChange={(e) => setPharmacyLicense(e.target.value)} className={inputCls} />
                   </div>
                   <div>
-                    <label className={labelCls}>Address</label>
-                    <input type="text" value={pharmacyAddress} onChange={(e) => setPharmacyAddress(e.target.value)} className={inputCls} />
+                    <label className={labelCls} htmlFor="stakeholder-pharmacyAddress">Address</label>
+                    <input id="stakeholder-pharmacyAddress" name="pharmacyAddress" autoComplete="street-address" type="text" value={pharmacyAddress} onChange={(e) => setPharmacyAddress(e.target.value)} className={inputCls} />
                   </div>
                   <div>
-                    <label className={labelCls}>Email Address <span className="text-red-500">*</span></label>
-                    <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} disabled={!!inviteToken} />
+                    <label className={labelCls} htmlFor="stakeholder-email">Email Address <span className="text-red-500">*</span></label>
+                    <input id="stakeholder-email" name="email" autoComplete="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} readOnly={!!inviteToken} />
                   </div>
                   <div>
-                    <label className={labelCls}>Account Password <span className="text-red-500">*</span></label>
-                    <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} />
+                    <label className={labelCls} htmlFor="stakeholder-password">Account Password <span className="text-red-500">*</span></label>
+                    <PasswordInput id="stakeholder-password" name="password" autoComplete="new-password" minLength={8} maxLength={128} required className={inputCls} />
                   </div>
                 </div>
               )}
@@ -384,40 +424,40 @@ function Register() {
                 <div className="space-y-3 p-4 bg-slate-50 rounded-xl border border-slate-200">
                   <h3 className="text-sm font-bold text-slate-900">Government Authority Onboarding</h3>
                   <div>
-                    <label className={labelCls}>Agency Name <span className="text-red-500">*</span></label>
-                    <input type="text" required value={agencyName} onChange={(e) => setAgencyName(e.target.value)} className={inputCls} />
+                    <label className={labelCls} htmlFor="stakeholder-agencyName">Agency Name <span className="text-red-500">*</span></label>
+                    <input id="stakeholder-agencyName" name="agencyName" autoComplete="organization" type="text" required value={agencyName} onChange={(e) => setAgencyName(e.target.value)} className={inputCls} />
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className={labelCls}>Jurisdiction Level</label>
-                      <select value={jurisdictionLevel} onChange={(e) => setJurisdictionLevel(e.target.value)} className={inputCls}>
+                      <label className={labelCls} htmlFor="stakeholder-jurisdictionLevel">Jurisdiction Level</label>
+                      <select id="stakeholder-jurisdictionLevel" name="jurisdictionLevel" value={jurisdictionLevel} onChange={(e) => setJurisdictionLevel(e.target.value)} className={inputCls}>
                         <option value="National">National Level</option>
                         <option value="State">State Level</option>
                         <option value="District">District Health Office</option>
                       </select>
                     </div>
                     <div>
-                      <label className={labelCls}>Region</label>
-                      <input type="text" placeholder="e.g. Maharashtra" value={jurisdictionRegion} onChange={(e) => setJurisdictionRegion(e.target.value)} className={inputCls} />
+                      <label className={labelCls} htmlFor="stakeholder-jurisdictionRegion">Region</label>
+                      <input id="stakeholder-jurisdictionRegion" name="jurisdictionRegion" type="text" placeholder="e.g. Maharashtra" value={jurisdictionRegion} onChange={(e) => setJurisdictionRegion(e.target.value)} className={inputCls} />
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className={labelCls}>Authorized Officer Name</label>
-                      <input type="text" value={officerName} onChange={(e) => setOfficerName(e.target.value)} className={inputCls} />
+                      <label className={labelCls} htmlFor="stakeholder-officerName">Authorized Officer Name</label>
+                      <input id="stakeholder-officerName" name="officerName" autoComplete="name" type="text" value={officerName} onChange={(e) => setOfficerName(e.target.value)} className={inputCls} />
                     </div>
                     <div>
-                      <label className={labelCls}>Designation</label>
-                      <input type="text" value={designation} onChange={(e) => setDesignation(e.target.value)} className={inputCls} />
+                      <label className={labelCls} htmlFor="stakeholder-designation">Designation</label>
+                      <input id="stakeholder-designation" name="designation" autoComplete="organization-title" type="text" value={designation} onChange={(e) => setDesignation(e.target.value)} className={inputCls} />
                     </div>
                   </div>
                   <div>
-                    <label className={labelCls}>Official Email <span className="text-red-500">*</span></label>
-                    <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} disabled={!!inviteToken} />
+                    <label className={labelCls} htmlFor="stakeholder-email">Official Email <span className="text-red-500">*</span></label>
+                    <input id="stakeholder-email" name="email" autoComplete="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} readOnly={!!inviteToken} />
                   </div>
                   <div>
-                    <label className={labelCls}>Account Password <span className="text-red-500">*</span></label>
-                    <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} />
+                    <label className={labelCls} htmlFor="stakeholder-password">Account Password <span className="text-red-500">*</span></label>
+                    <PasswordInput id="stakeholder-password" name="password" autoComplete="new-password" minLength={8} maxLength={128} required className={inputCls} />
                   </div>
                 </div>
               )}
@@ -427,38 +467,38 @@ function Register() {
                 <div className="space-y-3 p-4 bg-slate-50 rounded-xl border border-slate-200">
                   <h3 className="text-sm font-bold text-slate-900">Laboratory Details</h3>
                   <div>
-                    <label className={labelCls}>Laboratory Name <span className="text-red-500">*</span></label>
-                    <input type="text" required value={labName} onChange={(e) => setLabName(e.target.value)} className={inputCls} />
+                    <label className={labelCls} htmlFor="stakeholder-labName">Laboratory Name <span className="text-red-500">*</span></label>
+                    <input id="stakeholder-labName" name="labName" autoComplete="organization" type="text" required value={labName} onChange={(e) => setLabName(e.target.value)} className={inputCls} />
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className={labelCls}>License Number <span className="text-red-500">*</span></label>
-                      <input type="text" required value={labLicense} onChange={(e) => setLabLicense(e.target.value)} className={inputCls} />
+                      <label className={labelCls} htmlFor="stakeholder-labLicense">License Number <span className="text-red-500">*</span></label>
+                      <input id="stakeholder-labLicense" name="labLicense" type="text" required value={labLicense} onChange={(e) => setLabLicense(e.target.value)} className={inputCls} />
                     </div>
                     <div>
-                      <label className={labelCls}>Laboratory Address</label>
-                      <input type="text" value={labAddress} onChange={(e) => setLabAddress(e.target.value)} className={inputCls} />
+                      <label className={labelCls} htmlFor="stakeholder-labAddress">Laboratory Address</label>
+                      <input id="stakeholder-labAddress" name="labAddress" autoComplete="street-address" type="text" value={labAddress} onChange={(e) => setLabAddress(e.target.value)} className={inputCls} />
                     </div>
                   </div>
 
                   <h3 className="text-sm font-bold text-slate-900 pt-2">Primary Technician Details</h3>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className={labelCls}>Technician Name <span className="text-red-500">*</span></label>
-                      <input type="text" required value={techName} onChange={(e) => setTechName(e.target.value)} className={inputCls} />
+                      <label className={labelCls} htmlFor="stakeholder-techName">Technician Name <span className="text-red-500">*</span></label>
+                      <input id="stakeholder-techName" name="techName" autoComplete="name" type="text" required value={techName} onChange={(e) => setTechName(e.target.value)} className={inputCls} />
                     </div>
                     <div>
-                      <label className={labelCls}>Employee ID <span className="text-red-500">*</span></label>
-                      <input type="text" required value={techEmployeeId} onChange={(e) => setTechEmployeeId(e.target.value)} className={inputCls} />
+                      <label className={labelCls} htmlFor="stakeholder-techEmployeeId">Employee ID <span className="text-red-500">*</span></label>
+                      <input id="stakeholder-techEmployeeId" name="techEmployeeId" type="text" required value={techEmployeeId} onChange={(e) => setTechEmployeeId(e.target.value)} className={inputCls} />
                     </div>
                   </div>
                   <div>
-                    <label className={labelCls}>Official Email <span className="text-red-500">*</span></label>
-                    <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} disabled={!!inviteToken} />
+                    <label className={labelCls} htmlFor="stakeholder-email">Official Email <span className="text-red-500">*</span></label>
+                    <input id="stakeholder-email" name="email" autoComplete="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} readOnly={!!inviteToken} />
                   </div>
                   <div>
-                    <label className={labelCls}>Account Password <span className="text-red-500">*</span></label>
-                    <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} className={inputCls} />
+                    <label className={labelCls} htmlFor="stakeholder-password">Account Password <span className="text-red-500">*</span></label>
+                    <PasswordInput id="stakeholder-password" name="password" autoComplete="new-password" minLength={8} maxLength={128} required className={inputCls} />
                   </div>
                   <div>
                     <label className={labelCls}>Verification Document (License PDF / Image) <span className="text-red-500">*</span></label>
@@ -486,27 +526,33 @@ function Register() {
             <div className="text-center">
               <h2 className="text-xl font-extrabold text-slate-900 tracking-tight">Verify Your Email Address</h2>
               <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-                We've sent a 6-digit One-Time Password (OTP) to your official email: <span className="font-bold text-slate-800">{registeredEmail}</span>.
+                {emailSent ? "A verification code was sent to " : "Verify the email address for your saved application: "} <span className="font-bold text-slate-800">{registeredEmail}</span>.
                 Please check your inbox (and spam folder) and enter it below.
               </p>
             </div>
 
+            {otpInfo && (
+              <div role="status" className="p-4 bg-sky-50 border border-sky-200 text-sky-900 text-xs font-semibold rounded-xl">
+                {otpInfo}
+              </div>
+            )}
+
             {otpError && (
-              <div className="p-4 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl">
+              <div role="alert" className="p-4 bg-red-50 border border-red-200 text-red-700 text-xs font-bold rounded-xl">
                 {otpError}
               </div>
             )}
 
             {otpSuccess && (
-              <div className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-xl">
+              <div role="status" className="p-4 bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-bold rounded-xl">
                 {otpSuccess}
               </div>
             )}
 
-            <form onSubmit={handleVerifyOtp} className="space-y-4">
+            <form method="post" onSubmit={handleVerifyOtp} className="space-y-4">
               <div>
-                <label className={labelCls}>6-Digit OTP Code</label>
-                <input
+                <label className={labelCls} htmlFor="stakeholder-verification-code">6-Digit OTP Code</label>
+                <input id="stakeholder-verification-code" name="otp" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}"
                   type="text"
                   maxLength={6}
                   required
@@ -519,12 +565,28 @@ function Register() {
 
               <button
                 type="submit"
-                disabled={otpVerifying || otpCode.length !== 6}
+                disabled={otpVerifying}
                 className="w-full py-3.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm text-sm transition-colors disabled:opacity-50"
               >
                 {otpVerifying ? "Verifying..." : "Verify Code"}
               </button>
             </form>
+                <VerificationEmailCorrection email={registeredEmail} role={apiRole} onCorrected={(result) => {
+                  setEmail(result.email);
+                  setRegisteredEmail(result.email);
+                  setOtpCode("");
+                  setOtpInfo("");
+                  const accepted = result.email_sent === true;
+                  setEmailSent(accepted);
+                  if (accepted) {
+                    setOtpError("");
+                    setOtpSuccess("A verification code was sent to your updated email.");
+                  } else {
+                    setOtpSuccess("");
+                    setOtpError(result.email_error || "Email updated, but the verification code could not be delivered.");
+                  }
+                  setResendCountdown(accepted ? 60 : result.retry_after || 0);
+                }} />
 
             <div className="text-center text-xs">
               {resendCountdown > 0 ? (
@@ -533,9 +595,10 @@ function Register() {
                 <button
                   type="button"
                   onClick={handleResendOtp}
-                  className="text-emerald-700 font-bold hover:underline"
+                  disabled={resendingOtp}
+                  className="text-emerald-700 font-bold hover:underline disabled:opacity-50"
                 >
-                  Resend Verification Email OTP
+                  {resendingOtp ? "Sending verification code..." : "Resend Verification Email OTP"}
                 </button>
               )}
             </div>

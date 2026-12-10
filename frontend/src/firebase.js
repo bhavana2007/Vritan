@@ -1,14 +1,50 @@
 import { initializeApp } from "firebase/app";
-import { getAuth } from "firebase/auth";
+import {
+  browserPopupRedirectResolver,
+  GoogleAuthProvider,
+  inMemoryPersistence,
+  initializeAuth,
+  signInWithPopup,
+  signOut,
+} from "firebase/auth";
 
-const firebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || "dummy-api-key",
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN || "dummy-auth-domain",
-  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "dummy-project-id",
-  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || "dummy-storage-bucket",
-  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "dummy-sender-id",
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || "dummy-app-id",
+const config = {
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
 
-const app = initializeApp(firebaseConfig);
-export const auth = getAuth(app);
+let auth;
+let stakeholderAuth;
+
+export function patientFirebaseAuth(projectId) {
+  if (!Object.values(config).every(Boolean) || config.projectId !== projectId) {
+    throw new Error("Phone sign-in is unavailable because the web and server Firebase projects do not match.");
+  }
+  auth ??= initializeAuth(initializeApp(config, "vritan-patient"), { persistence: inMemoryPersistence });
+  return auth;
+}
+
+export async function signInStakeholderWithGoogle(projectId) {
+  if (!Object.values(config).every(Boolean) || (projectId && config.projectId !== projectId)) {
+    throw new Error("Google sign-in is unavailable because Firebase web and server configuration do not match.");
+  }
+  stakeholderAuth ??= initializeAuth(initializeApp(config, "vritan-stakeholder"), {
+    persistence: inMemoryPersistence,
+    popupRedirectResolver: browserPopupRedirectResolver,
+  });
+  const provider = new GoogleAuthProvider();
+  provider.addScope("email");
+  provider.addScope("profile");
+  provider.setCustomParameters({ prompt: "select_account" });
+
+  const credential = await signInWithPopup(stakeholderAuth, provider, browserPopupRedirectResolver);
+  const idToken = await credential.user.getIdToken();
+  try {
+    await signOut(stakeholderAuth);
+  } catch {
+    // Non-fatal: in-memory persistence leaves no browser storage token.
+  }
+  return idToken;
+}

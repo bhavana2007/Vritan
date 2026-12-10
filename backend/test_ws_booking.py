@@ -1,10 +1,10 @@
+import os
 import asyncio
 import websockets
 import json
 from datetime import datetime, timedelta
 
-TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxNzgiLCJyb2xlIjoicGF0aWVudCIsImVtYWlsIjpudWxsLCJtb2JpbGUiOiI5Nzg1NDI4MDQwIiwiaXNfdmVyaWZpZWQiOnRydWUsImV4cCI6MTc5MTAwNzgzMiwiaWF0IjoxNzkwNDAzMDMyfQ.1H2V4pNAs8EAH5i2eqRGwNXwyp8YGdOGXD2xMHvhHaM"
-URI = f"ws://127.0.0.1:8000/voice/ws?token={TOKEN}"
+URI = "ws://127.0.0.1:8000/voice/ws"
 
 async def send_msg(ws, text):
     print(f"\n> Patient: {text}")
@@ -29,9 +29,10 @@ async def send_msg(ws, text):
             print(f"< {msg}")
 
 async def test_agent():
+    token = os.environ["VRITAN_DEV_TEST_TOKEN"]
     print("Connecting to WebSocket...")
     try:
-        async with websockets.connect(URI) as ws:
+        async with websockets.connect(URI, subprotocols=["vritan.voice", token]) as ws:
             print("Connected! Waiting for initial greeting...")
             greeting = await ws.recv()
             print(f"< Agent: {json.loads(greeting).get('text')}")

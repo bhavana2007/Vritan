@@ -1,3 +1,4 @@
+import PrivateAvatar from "./PrivateAvatar";
 import { useState, useRef } from "react";
 import api from "../services/api";
 
@@ -31,7 +32,7 @@ function ProfileImageUpload({ currentImageUrl, onImageUploaded, role }) {
     try {
       const response = await api.post("/profile/upload-image", formData);
       if (onImageUploaded) {
-        onImageUploaded(response.data.profile_image_url);
+        onImageUploaded(response.profile_image_url);
       }
     } catch (err) {
       setError(err.response?.data?.detail || "Failed to upload image.");
@@ -48,10 +49,10 @@ function ProfileImageUpload({ currentImageUrl, onImageUploaded, role }) {
       <div className="relative group">
         <div className="w-24 h-24 rounded-full overflow-hidden bg-slate-200 border-4 border-white shadow-md flex items-center justify-center">
           {currentImageUrl ? (
-            <img 
-              src={`${import.meta.env.VITE_API_URL || "http://localhost:8000"}${currentImageUrl}`} 
-              alt="Profile" 
-              className="w-full h-full object-cover" 
+            <PrivateAvatar
+              src={currentImageUrl}
+              alt="Profile"
+              className="w-full h-full object-cover"
             />
           ) : (
             <span className="text-3xl text-slate-400 font-bold">{fallbackInitial}</span>

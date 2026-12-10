@@ -1,4 +1,6 @@
+from settings import local_debug
 from fastapi import APIRouter, Depends, status, HTTPException, Query, UploadFile, File, Form, BackgroundTasks
+from sqlalchemy import func, inspect, or_
 from sqlalchemy.orm import Session
 import secrets
 import hashlib
@@ -10,6 +12,7 @@ from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
 
 from database import get_db
+from lab_models import DiagnosticAssignment, LabOrder
 from models import User, Doctor, LabTechnician
 from security import get_current_user
 from org_models import (
@@ -19,7 +22,8 @@ from org_models import (
 )
 from schemas.response_schema import APIResponse, success_response, error_response
 from utils.middleware import get_current_request_id
-from services.audit_service import AuditService
+from services.audit_service import AuditService, log_privacy_event
+from services.identity import authorized_branch_memberships
 from repositories.audit_repo import AuditRepository
 
 router = APIRouter(prefix="/api/v1/organizations", tags=["Organizations"])
@@ -50,12 +54,15 @@ def verify_admin_access(org: Organization, user: User, db: Session):
     # Allow Super Admin bypass
     if user.role == "admin":
         return True
+    if user.role != "hospital_admin":
+        raise HTTPException(403, "Open the hospital administrator workspace")
     
     membership = db.query(OrganizationMembership).filter(
         OrganizationMembership.organization_id == org.id,
         OrganizationMembership.user_id == user.id,
         OrganizationMembership.role == "admin",
-        OrganizationMembership.status == "ACTIVE"
+        OrganizationMembership.status == "ACTIVE",
+        OrganizationMembership.is_deleted.is_(False),
     ).first()
     
     if not membership:
@@ -64,17 +71,23 @@ def verify_admin_access(org: Organization, user: User, db: Session):
             detail="Access denied: You are not an administrator of this organization."
         )
 
-def verify_member_access(org: Organization, user: User, db: Session):
+def verify_member_access(org: Organization, user: User, db: Session, *, organization_wide=False):
     """
     Verifies that the user is a member of the organization (doctor, admin, etc.)
     """
     if user.role == "admin":
         return True
+    if user.role == "branch_admin":
+        if organization_wide:
+            raise HTTPException(403, "Organization-level access is required")
+        operational_branch_ids(db, org, user)
+        return True
         
     membership = db.query(OrganizationMembership).filter(
         OrganizationMembership.organization_id == org.id,
         OrganizationMembership.user_id == user.id,
-        OrganizationMembership.status == "ACTIVE"
+        OrganizationMembership.status == "ACTIVE",
+        OrganizationMembership.is_deleted.is_(False),
     ).first()
     
     if not membership:
@@ -82,6 +95,31 @@ def verify_member_access(org: Organization, user: User, db: Session):
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: You are not a member of this organization."
         )
+
+
+def operational_branch_ids(db: Session, org: Organization, user: User, branch_id: int | None = None):
+    if user.role == "branch_admin":
+        assigned = [member.branch_id for member in authorized_branch_memberships(db, user)
+                    if member.organization_id == org.id and (branch_id is None or member.branch_id == branch_id)]
+        if not assigned:
+            raise HTTPException(403, "Organization or branch access denied")
+        return list(dict.fromkeys(assigned))
+    branches = db.query(Branch.id).filter(Branch.organization_id == org.id, Branch.is_deleted.is_(False))
+    if user.role != "admin":
+        memberships = db.query(OrganizationMembership).filter_by(
+            organization_id=org.id, user_id=user.id, status="ACTIVE", is_deleted=False,
+        ).all()
+        if not memberships or (user.verification_status or "").upper() in ("REJECTED", "SUSPENDED"):
+            raise HTTPException(status_code=403, detail="Organization or branch access denied")
+        organization_wide = any(member.branch_id is None for member in memberships)
+        if not organization_wide:
+            branches = branches.filter(Branch.id.in_([member.branch_id for member in memberships if member.branch_id]))
+    if branch_id is not None:
+        branches = branches.filter(Branch.id == branch_id)
+    result = [row.id for row in branches]
+    if branch_id is not None and not result:
+        raise HTTPException(status_code=403, detail="Organization or branch access denied")
+    return result
 
 # -----------------
 # Schema Payloads
@@ -107,8 +145,15 @@ class OrganizationUpdatePayload(BaseModel):
 class BranchCreatePayload(BaseModel):
     name: str
     address: Optional[str] = None
+    city: Optional[str] = None
+    district: Optional[str] = None
+    state: Optional[str] = None
+    pincode: Optional[str] = None
+    landmark: Optional[str] = None
     latitude: Optional[str] = None
     longitude: Optional[str] = None
+    google_place_id: Optional[str] = None
+    location_verified: Optional[bool] = False
     phone: Optional[str] = None
     email: Optional[str] = None
     admin_name: str
@@ -121,11 +166,30 @@ class BranchVerifyOtpPayload(BaseModel):
 class BranchUpdatePayload(BaseModel):
     name: Optional[str] = None
     address: Optional[str] = None
+    city: Optional[str] = None
+    district: Optional[str] = None
+    state: Optional[str] = None
+    pincode: Optional[str] = None
+    landmark: Optional[str] = None
     latitude: Optional[str] = None
     longitude: Optional[str] = None
+    google_place_id: Optional[str] = None
+    location_verified: Optional[bool] = None
     phone: Optional[str] = None
     email: Optional[str] = None
     status: Optional[str] = None # 'ACTIVE', 'INACTIVE'
+
+class BranchLocationPayload(BaseModel):
+    address: Optional[str] = None
+    city: Optional[str] = None
+    district: Optional[str] = None
+    state: Optional[str] = None
+    pincode: Optional[str] = None
+    landmark: Optional[str] = None
+    latitude: Optional[str] = None
+    longitude: Optional[str] = None
+    google_place_id: Optional[str] = None
+    location_verified: Optional[bool] = None
 
 class DepartmentCreatePayload(BaseModel):
     branch_id: int
@@ -152,6 +216,7 @@ class MemberInvitePayload(BaseModel):
     designation: Optional[str] = None
 
 class DoctorTransferPayload(BaseModel):
+    from_branch_id: Optional[int] = None
     to_branch_id: int
     department_id: Optional[int] = None
 
@@ -245,15 +310,31 @@ def create_branch(
     org = resolve_org(org_id, db)
     verify_admin_access(org, current_user, db)
     
-    if payload.admin_email.strip().lower() == current_user.email.strip().lower():
+    if payload.admin_email.strip().lower() == (current_user.email or "").strip().lower():
         raise HTTPException(status_code=400, detail="Branch Admin must be a distinct user from the Main Admin")
-        
+
+    from services.location_service import validate_coordinates, validate_pincode
+    try:
+        lat, lng = validate_coordinates(payload.latitude, payload.longitude)
+        pin = validate_pincode(payload.pincode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
     branch = Branch(
         organization_id=org.id,
         name=payload.name,
         address=payload.address,
-        latitude=payload.latitude,
-        longitude=payload.longitude,
+        city=payload.city,
+        district=payload.district,
+        state=payload.state,
+        pincode=pin,
+        landmark=payload.landmark,
+        latitude=str(lat) if lat is not None else None,
+        longitude=str(lng) if lng is not None else None,
+        google_place_id=(payload.google_place_id or "").strip() or None,
+        location_verified=bool(payload.location_verified and lat is not None and lng is not None),
+        location_verification_status="VERIFIED" if (payload.location_verified and lat is not None) else "UNVERIFIED",
+        location_updated_at=datetime.now(timezone.utc).replace(tzinfo=None),
         phone=payload.phone,
         email=payload.email,
         admin_name=payload.admin_name,
@@ -264,25 +345,79 @@ def create_branch(
         is_active=False
     )
     db.add(branch)
+    db.flush()
+    log_privacy_event(db, actor_id=current_user.id, actor_role=current_user.role,
+                      resource="registration_branch", resource_id=branch.id,
+                      action="branch_registration_submitted", organization_id=org.id, commit=False)
+    from services.stakeholder_notices import enqueue
+
+    enqueue(db, event="submitted", kind="branch", target=branch)
     db.commit()
     db.refresh(branch)
     
-    try:
-        from services.otp_service import generate_verification_otp, log_security_event
-        generate_verification_otp(db, current_user.id, current_user.email)
-        log_security_event(db, current_user.id, current_user.email, "BRANCH_REGISTRATION_OTP", "SUCCESS", f"OTP sent to main admin for branch {branch.id}")
-    except Exception as e:
-        print(f"[BRANCH REGISTRATION EMAIL ERROR]: {e}")
-    
+    from services.otp_service import delivery_response
+
+    delivery = _send_branch_creation_code(db, branch, current_user)
     return success_response(
-        data={
-            "id": branch.id,
-            "branch_uid": branch.branch_uid,
-            "name": branch.name,
-            "status": branch.status
-        },
-        message="OTP sent to your registered email to authorize branch creation."
+        data={"id": branch.id, "branch_uid": branch.branch_uid, "name": branch.name,
+              "status": branch.status, **delivery_response(delivery)},
+        message=_branch_code_message(branch, delivery),
     )
+
+
+BRANCH_CODE_STATES = {"AWAITING_MAIN_ADMIN_OTP", "AWAITING_BRANCH_ADMIN_OTP"}
+
+
+def _branch_code_destination(branch, user):
+    if branch.status == "AWAITING_MAIN_ADMIN_OTP":
+        return user.email, f"BRANCH_OTP:{branch.id}"
+    return (branch.admin_email or "").strip().lower(), f"BRANCH_ADMIN_OTP:{branch.id}"
+
+
+def _branch_code_message(branch, sent):
+    if not sent:
+        from services.otp_service import delivery_error
+
+        return f"Branch application saved. {delivery_error(sent).detail}"
+    if branch.status == "AWAITING_MAIN_ADMIN_OTP":
+        return "A code was sent to the main administrator’s registered email."
+    return "A code was sent to the branch administrator’s email. Enter it to verify that address."
+
+
+def _send_branch_creation_code(db, branch, current_user):
+    from services.email_service import send_otp_email
+    from services.otp_service import issue_email_code, lock_user
+
+    user = lock_user(db, user_id=current_user.id)
+    db.refresh(branch, with_for_update=True)
+    if branch.status not in BRANCH_CODE_STATES:
+        raise HTTPException(400, "Branch is not awaiting email verification.")
+    email, purpose = _branch_code_destination(branch, user)
+    try:
+        return email and issue_email_code(db, user, email, purpose, send_otp_email)
+    except HTTPException as exc:
+        if exc.status_code != 429:
+            raise
+        from services.email_service import EmailDelivery
+
+        return EmailDelivery("otp_rate_limited", int(exc.headers["Retry-After"]))
+
+
+@router.post("/{org_id}/branches/{branch_id}/resend-creation-otp")
+def resend_branch_creation_otp(org_id: str, branch_id: int, current_user: User = Depends(get_current_user),
+                               db: Session = Depends(get_db)):
+    org = resolve_org(org_id, db)
+    verify_admin_access(org, current_user, db)
+    branch = db.query(Branch).filter_by(id=branch_id, organization_id=org.id).first()
+    if not branch or branch.status not in BRANCH_CODE_STATES:
+        raise HTTPException(400, "Branch is not awaiting email verification.")
+    from services.otp_service import delivery_error
+
+    delivery = _send_branch_creation_code(db, branch, current_user)
+    if not delivery:
+        raise delivery_error(delivery)
+    return success_response(data={"email_sent": True}, message=_branch_code_message(branch, True))
+
 
 @router.post("/{org_id}/branches/{branch_id}/verify-creation-otp", summary="Verify Branch Creation OTP")
 def verify_branch_creation_otp(
@@ -292,30 +427,38 @@ def verify_branch_creation_otp(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    from services.identity import utc_now
+    from services.otp_service import delivery_response, lock_user, verify_email_code
+
     org = resolve_org(org_id, db)
     verify_admin_access(org, current_user, db)
-    
-    branch = db.query(Branch).filter(Branch.id == branch_id, Branch.organization_id == org.id).first()
+    user = lock_user(db, user_id=current_user.id)
+    branch = db.query(Branch).filter_by(id=branch_id, organization_id=org.id).populate_existing().with_for_update().first()
     if not branch:
-        raise HTTPException(status_code=404, detail="Branch not found")
-        
-    if branch.status != "AWAITING_MAIN_ADMIN_OTP":
-        raise HTTPException(status_code=400, detail="Branch is not awaiting OTP verification")
-        
-    try:
-        from services.otp_service import verify_verification_otp, log_security_event
-        verify_verification_otp(db, current_user.email, payload.otp)
-        log_security_event(db, current_user.id, current_user.email, "BRANCH_REGISTRATION_OTP_VERIFIED", "SUCCESS", f"Branch {branch.id} authorized by main admin")
-    except HTTPException as e:
-        raise e
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-        
+        raise HTTPException(404, "Branch not found.")
+    if branch.status not in BRANCH_CODE_STATES:
+        raise HTTPException(400, "Branch is not awaiting email verification.")
+
+    email, purpose = _branch_code_destination(branch, user)
+    verify_email_code(db, user, email, purpose, payload.otp)
+    if branch.status == "AWAITING_MAIN_ADMIN_OTP":
+        branch.status = "AWAITING_BRANCH_ADMIN_OTP"
+        db.commit()
+        delivery = _send_branch_creation_code(db, branch, user)
+        return success_response(data={"status": branch.status, **delivery_response(delivery)},
+                                message=_branch_code_message(branch, delivery))
+
+    branch.email_verified = True
+    branch.email_verified_at = utc_now()
+    branch.submitted_for_review_at = branch.email_verified_at
     branch.status = "PENDING_VERIFICATION"
     branch.verification_status = "PENDING_ADMIN_APPROVAL"
+    from services.stakeholder_notices import enqueue
+
+    enqueue(db, event="email_verified", kind="branch", target=branch)
     db.commit()
     db.refresh(branch)
-    
+
     audit = AuditService(AuditRepository(db))
     audit.log_enterprise_event(
         event_type="BranchCreated",
@@ -331,6 +474,46 @@ def verify_branch_creation_otp(
         message="Branch application successfully authorized and is now pending Super Admin approval."
     )
 
+
+@router.post("/{org_id}/branches/{branch_id}/resubmit", summary="Resubmit Branch Corrections")
+def resubmit_branch_application(
+    org_id: str,
+    branch_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from services.identity import utc_now
+    from services.stakeholder_notices import enqueue
+
+    org = resolve_org(org_id, db)
+    verify_admin_access(org, current_user, db)
+    branch = db.query(Branch).filter_by(id=branch_id, organization_id=org.id, is_deleted=False).with_for_update().first()
+    if not branch:
+        raise HTTPException(404, "Branch not found.")
+    if (branch.verification_status or "").upper() != "RESUBMISSION_REQUIRED":
+        raise HTTPException(409, "This branch application is not awaiting resubmission.")
+    now = utc_now()
+    branch.verification_status = "PENDING_ADMIN_APPROVAL"
+    branch.status = "PENDING_VERIFICATION"
+    branch.submitted_for_review_at = now
+    event = log_privacy_event(
+        db,
+        actor_id=current_user.id,
+        actor_role=current_user.role,
+        resource="stakeholder_verification",
+        resource_id=branch.id,
+        action="application_resubmitted",
+        organization_id=org.id,
+        commit=False,
+    )
+    db.flush()
+    enqueue(db, kind="branch", target=branch, event="resubmission_received", audit_id=event.id, decision_at=event.created_at)
+    db.commit()
+    return success_response(
+        data={"id": branch.id, "status": branch.status, "verification_status": branch.verification_status},
+        message="Branch corrections resubmitted for review.",
+    )
+
 @router.get("/{org_id}/branches", summary="List Branches")
 def list_branches(
     org_id: str,
@@ -338,40 +521,60 @@ def list_branches(
     db: Session = Depends(get_db)
 ):
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
-    
-    branches = db.query(Branch).filter(Branch.organization_id == org.id).all()
+    query = db.query(Branch).filter(Branch.organization_id == org.id, Branch.is_deleted.is_(False))
+    if current_user.role == "branch_admin":
+        query = query.filter(Branch.id.in_(operational_branch_ids(db, org, current_user)))
+    else:
+        verify_member_access(org, current_user, db)
+    branches = query.all()
     branch_data = []
     
     # Fetch all branch admins for this organization
     branch_admins = db.query(OrganizationMembership, User).join(User, User.id == OrganizationMembership.user_id).filter(
         OrganizationMembership.organization_id == org.id,
+        OrganizationMembership.branch_id.in_([branch.id for branch in branches]),
         OrganizationMembership.role == "branch_admin",
-        OrganizationMembership.status == "ACTIVE"
-    ).all()
-    
-    admin_map = {mem.OrganizationMembership.branch_id: mem.User for mem in branch_admins}
+        OrganizationMembership.status == "ACTIVE",
+        OrganizationMembership.is_deleted.is_(False),
+        User.role == "branch_admin",
+    ).order_by(OrganizationMembership.id).all()
+
+    admin_map = {}
+    for membership, admin_user in branch_admins:
+        admin_map.setdefault(membership.branch_id, {})[admin_user.id] = {
+            "name": admin_user.email or "Unknown",
+            "email": admin_user.email,
+            "status": admin_user.verification_status,
+        }
     
     for b in branches:
-        admin_info = None
-        if b.id in admin_map:
-            admin_user = admin_map[b.id]
-            admin_info = {
-                "name": admin_user.doctor.full_name if admin_user.doctor else (admin_user.email or "Unknown"),
-                "email": admin_user.email,
-                "status": "ACTIVE"
-            }
+        admins = list(admin_map.get(b.id, {}).values())
             
+        from services.location_service import branch_location_payload
+        loc = branch_location_payload(b, org)
         branch_data.append({
             "id": b.id,
             "branch_uid": b.branch_uid,
             "name": b.name,
             "address": b.address,
+            "city": loc["city"],
+            "district": loc["district"],
+            "state": loc["state"],
+            "pincode": loc["pincode"],
+            "landmark": loc["landmark"],
+            "latitude": loc["latitude"],
+            "longitude": loc["longitude"],
+            "google_place_id": loc["google_place_id"],
+            "location_verified": loc["location_verified"],
+            "location_verification_status": loc["location_verification_status"],
+            "location_updated_at": loc["location_updated_at"],
+            "location": loc,
             "phone": b.phone,
             "email": b.email,
             "status": b.status,
             "is_active": b.is_active,
-            "branch_admin": admin_info
+            "branch_admin": admins[0] if admins else None,
+            "branch_admins": admins,
         })
         
     return success_response(
@@ -394,22 +597,114 @@ def update_branch(
     if not branch:
         raise HTTPException(status_code=404, detail="Branch not found")
         
+    from services.location_service import branch_location_payload, notify_location_change_for_branch, validate_coordinates, validate_pincode
+
     update_data = payload.model_dump(exclude_unset=True)
+    if "latitude" in update_data or "longitude" in update_data:
+        try:
+            lat, lng = validate_coordinates(
+                update_data.get("latitude", branch.latitude),
+                update_data.get("longitude", branch.longitude),
+            )
+            update_data["latitude"] = str(lat) if lat is not None else None
+            update_data["longitude"] = str(lng) if lng is not None else None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+    if "pincode" in update_data:
+        try:
+            update_data["pincode"] = validate_pincode(update_data["pincode"])
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    location_fields = {"address", "city", "district", "state", "pincode", "landmark", "latitude", "longitude", "google_place_id", "location_verified"}
+    location_touched = any(k in update_data for k in location_fields)
+
     for key, val in update_data.items():
         if key == "status" and val:
-            if val == "ACTIVE" and not branch.is_default and branch.verification_status not in ["APPROVED", "VERIFIED"] and not branch.super_admin_approved:
-                raise HTTPException(status_code=403, detail="Branch must be approved by Super Admin before it can be activated")
+            if val == "ACTIVE" and not branch.is_default and (
+                not branch.email_verified or branch.verification_status not in {"APPROVED", "VERIFIED"}
+            ):
+                raise HTTPException(status_code=403, detail="Verify the branch email and obtain Super Admin approval before activation")
             branch.status = val
             branch.is_active = (val == "ACTIVE")
-        elif val is not None:
+        elif val is not None or key in ("latitude", "longitude", "pincode", "google_place_id", "landmark"):
             setattr(branch, key, val)
-            
+
+    if location_touched:
+        branch.location_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        if branch.latitude and branch.longitude and branch.address:
+            if "location_verified" in update_data:
+                branch.location_verification_status = "VERIFIED" if branch.location_verified else "UNVERIFIED"
+        notify_location_change_for_branch(db, branch)
+
     db.commit()
     db.refresh(branch)
     
     return success_response(
-        data={"id": branch.id, "name": branch.name, "status": branch.status},
+        data={"id": branch.id, "name": branch.name, "status": branch.status, "location": branch_location_payload(branch, org)},
         message="Branch updated successfully"
+    )
+
+
+@router.put("/{org_id}/branches/{branch_id}/location", summary="Update Branch Consultation Location")
+def update_branch_location(
+    org_id: str,
+    branch_id: int,
+    payload: BranchLocationPayload,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from services.location_service import branch_location_payload, notify_location_change_for_branch, validate_coordinates, validate_pincode
+
+    org = resolve_org(org_id, db)
+    allowed_branch_ids = operational_branch_ids(db, org, current_user, branch_id=branch_id)
+    if branch_id not in allowed_branch_ids:
+        raise HTTPException(status_code=403, detail="Not authorized to manage this branch location")
+    if current_user.role not in ("admin", "hospital_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Administrator role required")
+
+    branch = db.query(Branch).filter(Branch.id == branch_id, Branch.organization_id == org.id).first()
+    if not branch:
+        raise HTTPException(status_code=404, detail="Branch not found")
+
+    try:
+        lat, lng = validate_coordinates(payload.latitude, payload.longitude)
+        pin = validate_pincode(payload.pincode)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    if payload.address is not None:
+        branch.address = payload.address.strip() or None
+    if payload.city is not None:
+        branch.city = payload.city.strip() or None
+    if payload.district is not None:
+        branch.district = payload.district.strip() or None
+    if payload.state is not None:
+        branch.state = payload.state.strip() or None
+    if payload.pincode is not None:
+        branch.pincode = pin
+    if payload.landmark is not None:
+        branch.landmark = payload.landmark.strip() or None
+    if payload.latitude is not None or payload.longitude is not None:
+        branch.latitude = str(lat) if lat is not None else None
+        branch.longitude = str(lng) if lng is not None else None
+    if payload.google_place_id is not None:
+        branch.google_place_id = payload.google_place_id.strip() or None
+
+    has_coords = bool(branch.latitude and branch.longitude)
+    if payload.location_verified is not None:
+        branch.location_verified = bool(payload.location_verified and has_coords and branch.address)
+    elif has_coords and branch.address:
+        branch.location_verified = True
+    branch.location_verification_status = "VERIFIED" if branch.location_verified else "UNVERIFIED"
+    branch.location_updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
+
+    affected = notify_location_change_for_branch(db, branch)
+    db.commit()
+    db.refresh(branch)
+    return success_response(
+        data={"branch_id": branch.id, "affected_appointments": affected, "location": branch_location_payload(branch, org)},
+        message="Branch consultation location updated",
     )
 
 # Departments CRUD
@@ -450,13 +745,10 @@ def list_departments(
     db: Session = Depends(get_db)
 ):
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
+    branch_ids = operational_branch_ids(db, org, current_user)
+    branches = db.query(Branch).filter(Branch.id.in_(branch_ids)).all()
     
-    # Fetch all branches first
-    branches = db.query(Branch).filter(Branch.organization_id == org.id).all()
-    branch_ids = [b.id for b in branches]
-    
-    departments = db.query(Department).filter(Department.branch_id.in_(branch_ids)).all()
+    departments = db.query(Department).filter(Department.branch_id.in_(branch_ids), Department.is_deleted.is_(False)).all()
     return success_response(
         data=[
             {
@@ -537,6 +829,19 @@ def invite_member(
     branch = db.query(Branch).filter(Branch.id == payload.branch_id, Branch.organization_id == org.id).first()
     if not branch:
         raise HTTPException(status_code=400, detail="Branch not found under this organization")
+
+    if role_enum == StaffRole.DOCTOR:
+        from services.doctor_affiliation_service import create_doctor_invitation, is_org_and_branch_active
+
+        if not is_org_and_branch_active(org, branch):
+            raise HTTPException(403, "An approved hospital and active branch are required")
+        department = db.get(Department, payload.department_id) if payload.department_id else None
+        if payload.department_id and (not department or department.branch_id != branch.id or department.is_deleted):
+            raise HTTPException(422, "The department must belong to this branch")
+        invitation = create_doctor_invitation(db, org=org, branch=branch, department=department,
+                                              email_or_id=payload.email_or_id, role_enum=role_enum, employment_type_enum=emp_type_enum,
+                                              designation=payload.designation, message=None, actor=current_user)
+        return success_response(data=invitation, message="Doctor invitation created", request_id=get_current_request_id())
         
     # Search User table first
     invited_user = None
@@ -612,24 +917,41 @@ def invite_member(
             existing_assignment.designation = payload.designation or payload.employment_type
             existing_assignment.employment_type = emp_type_enum
             
-        # Update doctor table to link hospital (for backward compatibility)
+        # Update doctor table to link hospital and ensure active branch affiliation
         if role_enum == StaffRole.DOCTOR:
             doc_prof = db.query(Doctor).filter(Doctor.user_id == invited_user.id).first()
             if doc_prof:
                 doc_prof.hospital_vritan_id = org.vritan_id
                 doc_prof.hospital_registered = True
                 doc_prof.hospital = org.name
+            from org_models import BranchDoctorAffiliation
+            existing_aff = db.query(BranchDoctorAffiliation).filter(
+                BranchDoctorAffiliation.branch_id == branch.id,
+                BranchDoctorAffiliation.doctor_id == invited_user.id,
+            ).first()
+            if not existing_aff:
+                db.add(BranchDoctorAffiliation(
+                    branch_id=branch.id,
+                    doctor_id=invited_user.id,
+                    department_id=payload.department_id,
+                    employment_type=emp_type_enum.value if hasattr(emp_type_enum, "value") else str(emp_type_enum or "EMPLOYED"),
+                    status="ACTIVE",
+                ))
+            else:
+                existing_aff.status = "ACTIVE"
+                if payload.department_id is not None:
+                    existing_aff.department_id = payload.department_id
                 
         db.commit()
         
         # Send instant affiliation notification email
         from services.email_service import send_member_affiliation_notification_email
-        send_member_affiliation_notification_email(
+        aff_email_sent = bool(send_member_affiliation_notification_email(
             to_email=invited_user.email,
-            member_name=invited_user.email,
+            member_name=(doc_prof.full_name if (role_enum == StaffRole.DOCTOR and doc_prof) else invited_user.email),
             org_name=org.name,
             role=role_enum.value
-        )
+        ))
         
         # Create in-app Notification record
         try:
@@ -645,7 +967,7 @@ def invite_member(
             db.add(notif)
             db.commit()
         except Exception as e:
-            print(f"[NOTIFICATION ERROR] Failed to send in-app notification: {e}")
+            local_debug(f"[NOTIFICATION ERROR] Failed to send in-app notification: {e}")
             
         # Log audit event
         audit.log_enterprise_event(
@@ -658,7 +980,7 @@ def invite_member(
         )
         
         return success_response(
-            data={"user_id": invited_user.id, "status": "AFFILIATED"},
+            data={"user_id": invited_user.id, "status": "AFFILIATED", "email_sent": aff_email_sent},
             message=f"{role_enum.value.title()} affiliated successfully."
         )
 
@@ -715,10 +1037,11 @@ def invite_member(
                 db.add(notif)
                 db.commit()
             except Exception as e:
-                print(f"[NOTIFICATION ERROR] Failed to send in-app notification: {e}")
+                local_debug(f"[NOTIFICATION ERROR] Failed to send in-app notification: {e}")
 
         # Send invite email
         from services.email_service import send_member_invitation_email
+        from services.otp_service import delivery_response
         invite_link = f"{os.getenv('FRONTEND_URL', 'http://localhost:5173')}/register?invite={raw_token}"
         dept_name = ""
         if payload.department_id:
@@ -726,7 +1049,7 @@ def invite_member(
             if dept:
                 dept_name = dept.name
                 
-        send_member_invitation_email(
+        delivery = send_member_invitation_email(
             to_email=invite_email,
             org_name=org.name,
             org_vritan_id=org.vritan_id,
@@ -736,21 +1059,27 @@ def invite_member(
             role=role_enum.value,
             invite_link=invite_link
         )
+        email_result = delivery_response(delivery)
+        invite_email_sent = email_result["email_sent"]
         
         # Log audit event
         audit.log_enterprise_event(
             event_type="INVITATION_CREATED",
             entity_type="Invitation",
             entity_id=str(invitation.id),
-            action=f"Invitation sent to {invite_email} as {role_enum.value} for Branch '{branch.name}'",
+            action=f"Invitation created for {invite_email} as {role_enum.value} for Branch '{branch.name}' (email_sent={invite_email_sent})",
             organization_id=org.id,
             user_id=current_user.id
         )
         
         # We return the raw_token once to allow Copy Link functionality to work cleanly on creation
         return success_response(
-            data={"status": "INVITED", "raw_token": raw_token},
-            message="Invitation sent successfully."
+            data={"status": "INVITED", "raw_token": raw_token, **email_result},
+            message=(
+                "Invitation sent successfully."
+                if invite_email_sent
+                else f"Invitation created. {email_result['email_error']} Copy the invite link manually."
+            ),
         )
 
 
@@ -783,37 +1112,33 @@ def remove_doctor_affiliation(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
+    from services.doctor_affiliation_service import sync_doctor_summary_fields
+
     org = resolve_org(org_id, db)
     verify_admin_access(org, current_user, db)
     
-    # Remove from organization employee assignments
     db.query(OrganizationEmployeeAssignment).filter(
         OrganizationEmployeeAssignment.organization_id == org.id,
         OrganizationEmployeeAssignment.user_id == doctor_id,
-        OrganizationEmployeeAssignment.role == StaffRole.DOCTOR
-    ).delete(synchronize_session=False)
+        OrganizationEmployeeAssignment.role == StaffRole.DOCTOR,
+        OrganizationEmployeeAssignment.status.in_(("ACTIVE", "PENDING_VERIFICATION")),
+    ).update({OrganizationEmployeeAssignment.status: "ENDED"}, synchronize_session=False)
     
-    # Also clean legacy branch affiliations
-    branches = db.query(Branch).filter(Branch.organization_id == org.id).all()
-    branch_ids = [b.id for b in branches]
+    branch_ids = db.query(Branch.id).filter(Branch.organization_id == org.id)
     db.query(BranchDoctorAffiliation).filter(
         BranchDoctorAffiliation.branch_id.in_(branch_ids),
-        BranchDoctorAffiliation.doctor_id == doctor_id
-    ).delete(synchronize_session=False)
+        BranchDoctorAffiliation.doctor_id == doctor_id,
+        BranchDoctorAffiliation.status.in_(("ACTIVE", "PENDING_VERIFICATION")),
+    ).update({BranchDoctorAffiliation.status: "ENDED"}, synchronize_session=False)
     
-    # Remove organization membership
     db.query(OrganizationMembership).filter(
         OrganizationMembership.organization_id == org.id,
         OrganizationMembership.user_id == doctor_id,
-        OrganizationMembership.role == "doctor"
-    ).delete(synchronize_session=False)
-    
-    # Unlink hospital public fields from doctor profile
-    doc_prof = db.query(Doctor).filter(Doctor.user_id == doctor_id).first()
-    if doc_prof and doc_prof.hospital_vritan_id == org.vritan_id:
-        doc_prof.hospital_vritan_id = None
-        doc_prof.hospital_registered = False
-        doc_prof.hospital = None
+        OrganizationMembership.role == "doctor",
+        OrganizationMembership.status.in_(("ACTIVE", "PENDING_VERIFICATION")),
+    ).update({OrganizationMembership.status: "ENDED"}, synchronize_session=False)
+
+    sync_doctor_summary_fields(db, doctor_id)
         
     db.commit()
     
@@ -834,22 +1159,29 @@ def transfer_doctor(
     verify_admin_access(org, current_user, db)
     
     # Check if target branch belongs to org
-    to_branch = db.query(Branch).filter(Branch.id == payload.to_branch_id, Branch.organization_id == org.id).first()
+    to_branch = db.query(Branch).filter_by(id=payload.to_branch_id, organization_id=org.id,
+                                         status="ACTIVE", is_active=True, is_deleted=False).first()
     if not to_branch:
         raise HTTPException(status_code=400, detail="Target branch not found or unauthorized")
         
-    doctor = db.query(User).filter(User.id == doctor_id).first()
+    doctor = db.query(User).filter_by(id=doctor_id, role="doctor").first()
     if not doctor:
         raise HTTPException(status_code=404, detail="Doctor not found")
         
-    # Get current branch assignment
-    assignment = db.query(OrganizationEmployeeAssignment).filter(
-        OrganizationEmployeeAssignment.organization_id == org.id,
-        OrganizationEmployeeAssignment.user_id == doctor_id,
-        OrganizationEmployeeAssignment.role == StaffRole.DOCTOR
-    ).first()
-    
-    from_branch_id = assignment.branch_id if assignment else None
+    assignments = db.query(OrganizationEmployeeAssignment).filter_by(
+        organization_id=org.id, user_id=doctor_id, role=StaffRole.DOCTOR, status="ACTIVE", is_deleted=False,
+    )
+    if payload.from_branch_id is not None:
+        assignments = assignments.filter_by(branch_id=payload.from_branch_id)
+    sources = assignments.limit(2).all()
+    if len(sources) != 1 or sources[0].branch_id is None:
+        raise HTTPException(409, "Select one active source affiliation")
+    if sources[0].branch_id == to_branch.id and sources[0].department_id == payload.department_id:
+        raise HTTPException(409, "Choose a different branch or department")
+    if payload.department_id is not None and not db.query(Department.id).filter_by(
+        id=payload.department_id, branch_id=to_branch.id, is_active=True, is_deleted=False,
+    ).first():
+        raise HTTPException(422, "Department must belong to the destination branch")
     
     # Create transfer request
     import secrets as _sec
@@ -864,7 +1196,7 @@ def transfer_doctor(
     transfer_req = DoctorTransferRequest(
         organization_id=org.id,
         doctor_id=doctor_id,
-        from_branch_id=from_branch_id,
+        from_branch_id=sources[0].branch_id,
         to_branch_id=to_branch.id,
         department_id=payload.department_id,
         status="PENDING",
@@ -876,16 +1208,19 @@ def transfer_doctor(
     db.commit()
     
     # Send email to doctor
+    transfer_email_sent = False
     try:
-        from services.email_service import send_email
+        from services.email_service import _send_email
+        doc_profile = db.query(Doctor).filter(Doctor.user_id == doctor.id).first()
+        doc_display_name = doc_profile.full_name if doc_profile else (doctor.email or "Doctor")
         frontend_base = os.getenv("FRONTEND_URL", "http://localhost:5173")
-        confirm_link = f"{frontend_base}/doctor/transfer-confirm?token={raw_token}"
+        confirm_link = f"{frontend_base}/doctor/transfer-confirm?token={raw_token}&organization={org.id}"
         
         email_html = f"""
         <html>
             <body>
                 <h2>Doctor Transfer Request</h2>
-                <p>Hello Dr. {doctor.full_name},</p>
+                <p>Hello Dr. {doc_display_name},</p>
                 <p>A transfer request has been initiated for you to move to the <strong>{to_branch.name}</strong> branch.</p>
                 <p>Organization: {org.name} ({org.vritan_id})</p>
                 <p>Destination Branch: {to_branch.name} ({to_branch.branch_uid})</p>
@@ -895,15 +1230,19 @@ def transfer_doctor(
             </body>
         </html>
         """
-        send_email(doctor.email, "Action Required: Branch Transfer Request", email_html)
+        transfer_email_sent = bool(_send_email(doctor.email, "Action Required: Branch Transfer Request", email_html))
         from services.otp_service import log_security_event
-        log_security_event(db, doctor.id, doctor.email, "TRANSFER_REQUEST_EMAIL_SENT", "SUCCESS", f"Sent transfer email for branch {to_branch.id}")
+        log_security_event(db, doctor.id, doctor.email, "TRANSFER_REQUEST_EMAIL_SENT", "SUCCESS" if transfer_email_sent else "FAILED", f"Sent transfer email for branch {to_branch.id}")
     except Exception as e:
-        print(f"[DOCTOR TRANSFER EMAIL ERROR]: {e}")
+        local_debug(f"[DOCTOR TRANSFER EMAIL ERROR]: {e}")
         
     return success_response(
-        data={"doctor_id": doctor_id, "transfer_status": "PENDING"},
-        message="Transfer request initiated. An email has been sent to the doctor for confirmation."
+        data={"doctor_id": doctor_id, "transfer_status": "PENDING", "email_sent": transfer_email_sent},
+        message=(
+            "Transfer request initiated. An email has been sent to the doctor for confirmation."
+            if transfer_email_sent
+            else "Transfer request initiated, but email notification could not be delivered."
+        ),
     )
 
 @router.post("/{org_id}/doctors/transfer/confirm", summary="Confirm Doctor Transfer")
@@ -913,7 +1252,11 @@ def confirm_doctor_transfer(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
-    import hashlib
+    from services.doctor_affiliation_service import (
+        activate_affiliation_records, is_org_and_branch_active, sync_doctor_summary_fields,
+    )
+
+    org = resolve_org(org_id, db)
     token_hash = hashlib.sha256(payload.token.encode()).hexdigest()
     
     from org_models import DoctorTransferRequest
@@ -921,60 +1264,58 @@ def confirm_doctor_transfer(
     
     req = db.query(DoctorTransferRequest).filter(
         DoctorTransferRequest.token_hash == token_hash,
-        DoctorTransferRequest.status == "PENDING"
-    ).first()
+        DoctorTransferRequest.organization_id == org.id,
+        DoctorTransferRequest.is_deleted.is_(False),
+    ).with_for_update().first()
     
     if not req:
         raise HTTPException(status_code=400, detail="Invalid or expired transfer token")
         
-    if req.expires_at < _dt.now(_tz.utc).replace(tzinfo=None):
+    if current_user.role != "doctor" or req.doctor_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to confirm this transfer")
+    if req.status == "APPROVED":
+        return success_response(data={"doctor_id": req.doctor_id, "new_branch_id": req.to_branch_id},
+                                message="Transfer confirmed successfully.")
+    if req.status != "PENDING" or req.expires_at < _dt.now(_tz.utc).replace(tzinfo=None):
         req.status = "EXPIRED"
         db.commit()
         raise HTTPException(status_code=400, detail="Transfer token has expired")
         
-    if req.doctor_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Not authorized to confirm this transfer")
-        
-    # Apply transfer
-    assignment = db.query(OrganizationEmployeeAssignment).filter(
-        OrganizationEmployeeAssignment.organization_id == req.organization_id,
-        OrganizationEmployeeAssignment.user_id == req.doctor_id,
-        OrganizationEmployeeAssignment.role == StaffRole.DOCTOR
+    assignment = db.query(OrganizationEmployeeAssignment).filter_by(
+        organization_id=org.id, user_id=req.doctor_id, branch_id=req.from_branch_id,
+        role=StaffRole.DOCTOR, status="ACTIVE", is_deleted=False,
+    ).with_for_update().first()
+    if not assignment or not req.to_branch or (
+        req.to_branch.organization_id != org.id or not is_org_and_branch_active(org, req.to_branch)
+    ):
+        raise HTTPException(409, "The source affiliation or destination branch is no longer available")
+    if req.department_id is not None and (
+        not req.department or req.department.branch_id != req.to_branch_id or req.department.is_deleted or not req.department.is_active
+    ):
+        raise HTTPException(409, "The destination department is no longer available")
+
+    if req.from_branch_id != req.to_branch_id:
+        assignment.status = "ENDED"
+        db.query(OrganizationMembership).filter_by(
+            organization_id=org.id, user_id=req.doctor_id, branch_id=req.from_branch_id,
+            role="doctor", status="ACTIVE", is_deleted=False,
+        ).update({OrganizationMembership.status: "ENDED"}, synchronize_session=False)
+        db.query(BranchDoctorAffiliation).filter_by(
+            branch_id=req.from_branch_id, doctor_id=req.doctor_id, status="ACTIVE", is_deleted=False,
+        ).update({BranchDoctorAffiliation.status: "ENDED", BranchDoctorAffiliation.ended_at: datetime.now(timezone.utc).replace(tzinfo=None),
+                  BranchDoctorAffiliation.ended_by_id: current_user.id}, synchronize_session=False)
+    destination = db.query(OrganizationEmployeeAssignment.id).filter_by(
+        organization_id=org.id, user_id=req.doctor_id, branch_id=req.to_branch_id,
+        role=StaffRole.DOCTOR, status="ACTIVE", is_deleted=False,
     ).first()
-    
-    if not assignment:
-        assignment = OrganizationEmployeeAssignment(
-            organization_id=req.organization_id,
-            branch_id=req.to_branch_id,
-            department_id=req.department_id,
-            user_id=req.doctor_id,
-            role=StaffRole.DOCTOR,
-            designation="Transfer Doctor",
-            employment_type=EmploymentType.EMPLOYED,
-            status="ACTIVE"
+    if req.from_branch_id == req.to_branch_id or not destination:
+        activate_affiliation_records(
+            db, org=org, branch=req.to_branch, doctor_user_id=req.doctor_id,
+            department_id=req.department_id, designation=assignment.designation,
+            employment_type=assignment.employment_type, actor_id=current_user.id,
         )
-        db.add(assignment)
     else:
-        assignment.branch_id = req.to_branch_id
-        if req.department_id:
-            assignment.department_id = req.department_id
-            
-    # Legacy affiliation update
-    branches = db.query(Branch).filter(Branch.organization_id == req.organization_id).all()
-    branch_ids = [b.id for b in branches]
-    
-    db.query(BranchDoctorAffiliation).filter(
-        BranchDoctorAffiliation.branch_id.in_(branch_ids),
-        BranchDoctorAffiliation.doctor_id == req.doctor_id
-    ).delete(synchronize_session=False)
-    
-    affiliation = BranchDoctorAffiliation(
-        branch_id=req.to_branch_id,
-        doctor_id=req.doctor_id,
-        department_id=req.department_id,
-        status="ACTIVE"
-    )
-    db.add(affiliation)
+        sync_doctor_summary_fields(db, req.doctor_id)
     
     req.status = "APPROVED"
     db.commit()
@@ -991,16 +1332,17 @@ def list_affiliated_doctors(
     db: Session = Depends(get_db)
 ):
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
-    
-    branches = db.query(Branch).filter(Branch.organization_id == org.id).all()
+    branch_ids = operational_branch_ids(db, org, current_user)
+    branches = db.query(Branch).filter(Branch.id.in_(branch_ids)).all()
     branch_map = {b.id: b.name for b in branches}
     
     # Query OrganizationEmployeeAssignment as primary source of truth
     affiliations = db.query(OrganizationEmployeeAssignment).filter(
         OrganizationEmployeeAssignment.organization_id == org.id,
+        OrganizationEmployeeAssignment.branch_id.in_(branch_ids),
         OrganizationEmployeeAssignment.role == StaffRole.DOCTOR,
-        OrganizationEmployeeAssignment.status == "ACTIVE"
+        OrganizationEmployeeAssignment.status == "ACTIVE",
+        OrganizationEmployeeAssignment.is_deleted.is_(False),
     ).all()
     
     doc_ids = [aff.user_id for aff in affiliations]
@@ -1049,7 +1391,7 @@ def get_dashboard_analytics(
 ):
     from services.analytics_service import OrganizationAnalyticsService
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
+    verify_member_access(org, current_user, db, organization_wide=True)
     
     analytics_svc = OrganizationAnalyticsService(db)
     metrics = analytics_svc.get_live_metrics(org, branch_id=branch_id, start_date=start_date, end_date=end_date)
@@ -1067,7 +1409,7 @@ def get_organization_staff(
 ):
     from services.organization_service import OrganizationService
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
+    verify_member_access(org, current_user, db, organization_wide=True)
     
     org_svc = OrganizationService(db)
     staff_list = org_svc.get_staff_list(org)
@@ -1086,7 +1428,7 @@ def get_organization_monitoring(
 ):
     from services.analytics_service import OrganizationAnalyticsService
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
+    verify_member_access(org, current_user, db, organization_wide=True)
     
     analytics_svc = OrganizationAnalyticsService(db)
     monitoring_data = analytics_svc.get_monitoring_data(org, module)
@@ -1115,21 +1457,14 @@ def get_organization_appointments(
     from models import Patient, Doctor
     
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
-    
-    if branch_id:
-        branch = db.query(Branch).filter(Branch.id == branch_id, Branch.organization_id == org.id).first()
-        if not branch:
-            raise HTTPException(status_code=403, detail="Branch does not belong to this organization")
-        branch_ids = [branch_id]
-    else:
-        branches = db.query(Branch).filter(Branch.organization_id == org.id).all()
-        branch_ids = [b.id for b in branches]
+    branch_ids = operational_branch_ids(db, org, current_user, branch_id)
         
     if not branch_ids:
         return success_response(data={"appointments": [], "total": 0}, message="No branches found, hence no appointments.")
         
-    query = db.query(Appointment).filter(Appointment.branch_id.in_(branch_ids))
+    query = db.query(Appointment).filter(Appointment.branch_id.in_(branch_ids), Appointment.is_deleted.is_(False))
+    if current_user.role == "doctor":
+        query = query.filter(Appointment.doctor_id == current_user.id)
     
     if department_id:
         query = query.filter(Appointment.department_id == department_id)
@@ -1194,7 +1529,7 @@ def list_invitations(
     db: Session = Depends(get_db)
 ):
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
+    verify_member_access(org, current_user, db, organization_wide=True)
     
     query = db.query(OrganizationInvitation).filter(
         OrganizationInvitation.organization_id == org.id,
@@ -1282,6 +1617,7 @@ def resend_invitation(
     
     # Send email
     from services.email_service import send_member_invitation_email
+    from services.otp_service import delivery_response
     invite_link = f"{os.getenv('FRONTEND_URL', 'http://localhost:5173')}/register?invite={raw_token}"
     dept_name = ""
     if invite.department_id:
@@ -1291,7 +1627,7 @@ def resend_invitation(
     branch = db.query(Branch).filter(Branch.id == invite.branch_id).first()
     branch_name = branch.name if branch else "Main Branch"
     
-    send_member_invitation_email(
+    delivery = send_member_invitation_email(
         to_email=invite.email,
         org_name=org.name,
         org_vritan_id=org.vritan_id,
@@ -1301,6 +1637,8 @@ def resend_invitation(
         role=invite.role.value if hasattr(invite.role, 'value') else str(invite.role),
         invite_link=invite_link
     )
+    email_result = delivery_response(delivery)
+    resend_email_sent = email_result["email_sent"]
     
     # Log audit event
     audit = AuditService(AuditRepository(db))
@@ -1308,12 +1646,19 @@ def resend_invitation(
         event_type="INVITATION_RESENT",
         entity_type="Invitation",
         entity_id=str(invite.id),
-        action=f"Invitation to {invite.email} resent by {current_user.email}",
+        action=f"Invitation to {invite.email} resent by {current_user.email} (email_sent={resend_email_sent})",
         organization_id=org.id,
         user_id=current_user.id
     )
     
-    return success_response(data={"id": invite.id, "status": "PENDING", "raw_token": raw_token}, message="Invitation resent successfully")
+    return success_response(
+        data={"id": invite.id, "status": "PENDING", "raw_token": raw_token, **email_result},
+        message=(
+            "Invitation resent successfully"
+            if resend_email_sent
+            else f"Invitation link updated. {email_result['email_error']} Copy the invite link manually."
+        ),
+    )
 
 
 @router.post("/{org_id}/invitations/{invite_id}/cancel", summary="Cancel/Revoke Staff Invitation")
@@ -1363,23 +1708,15 @@ def get_organization_patients(
     from models import Patient
     
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
-    
-    if branch_id:
-        branch = db.query(Branch).filter(Branch.id == branch_id, Branch.organization_id == org.id).first()
-        if not branch:
-            raise HTTPException(status_code=403, detail="Branch does not belong to this organization")
-        branch_ids = [branch_id]
-    else:
-        branches = db.query(Branch).filter(Branch.organization_id == org.id).all()
-        branch_ids = [b.id for b in branches]
+    branch_ids = operational_branch_ids(db, org, current_user, branch_id)
         
     if not branch_ids:
         return success_response(data={"patients": [], "total": 0}, message="No patients found")
         
-    query = db.query(Patient).join(Appointment, Appointment.patient_id == Patient.id).filter(
-        Appointment.branch_id.in_(branch_ids)
-    )
+    scope = [Appointment.branch_id.in_(branch_ids), Appointment.is_deleted.is_(False)]
+    if current_user.role == "doctor":
+        scope.append(Appointment.doctor_id == current_user.id)
+    query = db.query(Patient).join(Appointment, Appointment.patient_id == Patient.id).filter(*scope)
     
     if search:
         search_term = f"%{search}%"
@@ -1399,7 +1736,7 @@ def get_organization_patients(
     for p in patients:
         latest_apt = db.query(Appointment).filter(
             Appointment.patient_id == p.id,
-            Appointment.branch_id.in_(branch_ids)
+            *scope,
         ).order_by(Appointment.id.desc()).first()
         
         branch_name = "N/A"
@@ -1443,10 +1780,11 @@ def get_organization_laboratories(
     from models import Laboratory
     
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
+    verify_member_access(org, current_user, db, organization_wide=True)
     
     query = db.query(Laboratory).join(OrganizationLab, OrganizationLab.laboratory_id == Laboratory.id).filter(
-        OrganizationLab.organization_id == org.id
+        OrganizationLab.organization_id == org.id,
+        OrganizationLab.is_deleted.is_(False),
     )
     
     total = query.count()
@@ -1457,13 +1795,66 @@ def get_organization_laboratories(
         result.append({
             "id": lab.id,
             "name": lab.name,
-            "email": lab.email,
-            "phone": lab.phone,
-            "license_number": lab.license_number if hasattr(lab, 'license_number') else getattr(lab, 'registration_number', 'N/A'),
-            "status": lab.status if hasattr(lab, 'status') else 'ACTIVE'
+            "email": getattr(lab, "email", None),
+            "phone": getattr(lab, "phone", None),
+            "license_number": lab.license_number,
+            "status": "ACTIVE" if lab.is_active and lab.verification_status in ("APPROVED", "VERIFIED") else "INACTIVE",
         })
         
     return success_response(data={"laboratories": result, "total": total}, message="Laboratories retrieved successfully")
+
+
+@router.get("/{org_id}/diagnostic-overview")
+def diagnostic_overview(
+    org_id: str, branch_id: int | None = None,
+    current_user: User = Depends(get_current_user), db: Session = Depends(get_db),
+):
+    if current_user.role not in ("hospital_admin", "branch_admin"):
+        raise HTTPException(status_code=403, detail="Hospital or branch administrator access is required")
+    org = resolve_org(org_id, db)
+    branch_ids = operational_branch_ids(db, org, current_user, branch_id)
+    counts = diagnostic_counts(db, branch_ids)
+    if counts is None:
+        raise HTTPException(status_code=503, detail="Diagnostic order workflow is awaiting its database migration")
+    log_privacy_event(db, actor_id=current_user.id, actor_role=current_user.role, resource="organization",
+                      resource_id=org.id, organization_id=org.id, action="diagnostic_overview_read")
+    return {"counts": counts}
+
+
+def diagnostic_counts(db: Session, branch_ids: list[int]):
+    if not inspect(db.connection()).has_table(DiagnosticAssignment.__tablename__):
+        return None
+    return dict(db.query(LabOrder.status, func.count(LabOrder.id)).join(DiagnosticAssignment).join(
+        Branch, (DiagnosticAssignment.branch_id == Branch.id) & (DiagnosticAssignment.organization_id == Branch.organization_id),
+    ).filter(
+        DiagnosticAssignment.branch_id.in_(branch_ids), LabOrder.is_deleted.is_(False),
+    ).group_by(LabOrder.status).all())
+
+
+@router.get("/my/branch-operations")
+def branch_operations(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from appointment_models import Appointment, AppointmentSlot
+    from appointment_utils import get_current_ist_time
+
+    branch_ids = [member.branch_id for member in authorized_branch_memberships(db, current_user)]
+    if not branch_ids:
+        raise HTTPException(status_code=403, detail="No assigned branch")
+    appointments = db.query(Appointment).filter(
+        Appointment.branch_id.in_(branch_ids), Appointment.is_deleted.is_(False),
+    )
+    data = {
+        "appointments_today": appointments.join(AppointmentSlot, AppointmentSlot.id == Appointment.slot_id)
+        .filter(AppointmentSlot.date == get_current_ist_time().date()).count(),
+        "active_doctors": db.query(BranchDoctorAffiliation.doctor_id).filter(
+            BranchDoctorAffiliation.branch_id.in_(branch_ids), BranchDoctorAffiliation.status == "ACTIVE",
+            BranchDoctorAffiliation.is_deleted.is_(False),
+        ).distinct().count(),
+        "patients": appointments.with_entities(Appointment.patient_id).distinct().count(),
+        "diagnostic_counts": diagnostic_counts(db, branch_ids),
+    }
+    log_privacy_event(db, actor_id=current_user.id, actor_role=current_user.role, resource="user",
+                      resource_id=current_user.id, action="branch_operations_read")
+    return data
 
 
 @router.get("/{org_id}/pharmacies", summary="Get Organization Pharmacies")
@@ -1478,7 +1869,7 @@ def get_organization_pharmacies(
     from pharmacy_models import Pharmacy
     
     org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
+    verify_member_access(org, current_user, db, organization_wide=True)
     
     query = db.query(Pharmacy).join(OrganizationPharmacy, OrganizationPharmacy.pharmacy_id == Pharmacy.id).filter(
         OrganizationPharmacy.organization_id == org.id
@@ -1501,94 +1892,29 @@ def get_organization_pharmacies(
     return success_response(data={"pharmacies": result, "total": total}, message="Pharmacies retrieved successfully")
 
 
-@router.get("/{org_id}/medical-records", summary="Get Organization Medical Records")
+def require_organization_record_consent(db, org, user, *, branch_id=None, record_id=None):
+    if user.role not in ("hospital_admin", "branch_admin"):
+        raise HTTPException(403, "Hospital or branch administrator access required")
+    operational_branch_ids(db, org, user, branch_id)
+    # Existing AccessRequest grants are issued to a doctor. They do not authorize
+    # a hospital administrator, even when the doctor and administrator share an identity.
+    log_privacy_event(
+        db, actor_id=user.id, actor_role=user.role, organization_id=org.id,
+        resource="medical_record" if record_id is not None else "organization",
+        resource_id=record_id if record_id is not None else org.id,
+        action="document_download" if record_id is not None else "medical_record_read", outcome="DENIED",
+    )
+    raise HTTPException(403, "Patient consent for this workspace is required")
+
+
+@router.get("/{org_id}/medical-records", summary="List Organization Medical Records")
 def get_organization_medical_records(
     org_id: str,
-    search: Optional[str] = Query(None),
     branch_id: Optional[int] = Query(None),
-    record_type: Optional[str] = Query(None),
-    limit: int = Query(50),
-    offset: int = Query(0),
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    from models import MedicalRecord, Patient
-    from appointment_models import Appointment
-    from sqlalchemy import or_
-    
-    org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
-    
-    if branch_id:
-        branch = db.query(Branch).filter(Branch.id == branch_id, Branch.organization_id == org.id).first()
-        if not branch:
-            raise HTTPException(status_code=403, detail="Branch does not belong to this organization")
-        branch_ids = [branch_id]
-    else:
-        branches = db.query(Branch).filter(Branch.organization_id == org.id).all()
-        branch_ids = [b.id for b in branches]
-        
-    if not branch_ids:
-        return success_response(data={"records": [], "total": 0}, message="No records found")
-        
-    patients_query = db.query(Patient.id).join(Appointment, Appointment.patient_id == Patient.id).filter(
-        Appointment.branch_id.in_(branch_ids)
-    )
-    
-    query = db.query(MedicalRecord).filter(MedicalRecord.patient_id.in_(patients_query))
-    
-    if record_type:
-        query = query.filter(MedicalRecord.record_type == record_type)
-        
-    if search:
-        search_term = f"%{search}%"
-        query = query.join(Patient, Patient.id == MedicalRecord.patient_id).filter(
-            or_(
-                Patient.full_name.ilike(search_term),
-                Patient.patient_uid.ilike(search_term),
-                MedicalRecord.notes.ilike(search_term)
-            )
-        )
-        
-    query = query.order_by(MedicalRecord.uploaded_at.desc())
-    total = query.count()
-    records = query.offset(offset).limit(limit).all()
-    
-    result = []
-    for rec in records:
-        patient = db.query(Patient).filter(Patient.id == rec.patient_id).first()
-        uploader = db.query(User).filter(User.id == rec.uploaded_by).first()
-        
-        uploader_name = "Unknown"
-        if uploader:
-            doc = db.query(Doctor).filter(Doctor.user_id == uploader.id).first()
-            if doc:
-                uploader_name = f"Dr. {doc.full_name}"
-            else:
-                uploader_name = uploader.email
-                
-        branch_name = "N/A"
-        latest_apt = db.query(Appointment).filter(
-            Appointment.patient_id == rec.patient_id,
-            Appointment.branch_id.in_(branch_ids)
-        ).order_by(Appointment.id.desc()).first()
-        
-        if latest_apt and latest_apt.branch:
-            branch_name = latest_apt.branch.name
-            
-        result.append({
-            "id": rec.id,
-            "patient_name": patient.full_name if patient else "Unknown",
-            "patient_uid": patient.patient_uid if patient else "Unknown",
-            "record_type": rec.record_type,
-            "uploaded_at": rec.uploaded_at.isoformat() if rec.uploaded_at else None,
-            "uploaded_by_name": uploader_name,
-            "branch_name": branch_name,
-            "notes": rec.notes,
-            "view_url": f"/api/v1/organizations/{org_id}/medical-records/{rec.id}/view"
-        })
-        
-    return success_response(data={"records": result, "total": total}, message="Medical records retrieved successfully")
+    require_organization_record_consent(db, resolve_org(org_id, db), current_user, branch_id=branch_id)
 
 
 @router.get("/{org_id}/medical-records/{record_id}/view", summary="View Secure Medical Record")
@@ -1596,40 +1922,6 @@ def view_medical_record(
     org_id: str,
     record_id: int,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    from models import MedicalRecord, Patient
-    from appointment_models import Appointment
-    from fastapi.responses import FileResponse
-    import os
-    
-    org = resolve_org(org_id, db)
-    verify_member_access(org, current_user, db)
-    
-    record = db.query(MedicalRecord).filter(MedicalRecord.id == record_id).first()
-    if not record:
-        raise HTTPException(status_code=404, detail="Medical record not found")
-        
-    branches = db.query(Branch).filter(Branch.organization_id == org.id).all()
-    branch_ids = [b.id for b in branches]
-    
-    apt = db.query(Appointment).filter(
-        Appointment.patient_id == record.patient_id,
-        Appointment.branch_id.in_(branch_ids)
-    ).first()
-    
-    if not apt:
-        raise HTTPException(status_code=403, detail="Record does not belong to a patient of this organization")
-        
-    file_path = record.file_url
-    if file_path.startswith('/'):
-        file_path = file_path[1:]
-        
-    if not os.path.exists(file_path):
-        fallback_path = os.path.join("uploads", os.path.basename(file_path))
-        if os.path.exists(fallback_path):
-            file_path = fallback_path
-        else:
-            raise HTTPException(status_code=404, detail="File not found on server")
-            
-    return FileResponse(file_path, filename=record.original_filename)
+    require_organization_record_consent(db, resolve_org(org_id, db), current_user, record_id=record_id)

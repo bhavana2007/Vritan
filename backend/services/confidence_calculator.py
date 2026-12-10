@@ -80,22 +80,49 @@ class ConfidenceCalculator:
             extracted_data
         )
         
-        # Override with Gemini-provided confidence scores if available
+        # Use Gemini field scores only as a bounded secondary signal (never blindly override missing fields)
         gemini_scores = extracted_data.get("confidence_scores", {})
         if isinstance(gemini_scores, dict):
-            if "doctor_name" in gemini_scores:
-                scores["doctor_confidence"] = float(gemini_scores["doctor_name"])
-            if "hospital" in gemini_scores:
-                scores["hospital_confidence"] = float(gemini_scores["hospital"])
-            if "diagnosis" in gemini_scores:
-                scores["disease_confidence"] = float(gemini_scores["diagnosis"])
-            if "medicines" in gemini_scores:
-                scores["medicine_confidence"] = float(gemini_scores["medicines"])
+            if "doctor_name" in gemini_scores and extracted_data.get("doctor_name"):
+                scores["doctor_confidence"] = min(scores["doctor_confidence"] or 80.0, float(gemini_scores["doctor_name"]))
+            if "hospital" in gemini_scores and extracted_data.get("hospital"):
+                scores["hospital_confidence"] = min(scores["hospital_confidence"] or 80.0, float(gemini_scores["hospital"]))
+            if "diagnosis" in gemini_scores and extracted_data.get("diagnosis"):
+                scores["disease_confidence"] = min(scores["disease_confidence"] or 80.0, float(gemini_scores["diagnosis"]))
 
-        # Overall confidence (weighted average)
-        scores["overall_confidence"] = ConfidenceCalculator._calculate_overall_confidence(
+        # Prescription date and treatment relationship confidence
+        date_conf = float(extracted_data.get("prescription_date_confidence") or (75.0 if extracted_data.get("prescription_issue_date") else 0.0))
+        scores["prescription_date_confidence"] = round(date_conf, 1)
+
+        meds = extracted_data.get("medicines") or []
+        rel_scores = []
+        critical_uncertain = False
+        if document_type == "prescription":
+            if extracted_data.get("prescription_date_status") in ("missing", "requires_review", "uncertain"):
+                critical_uncertain = True
+            for m in meds:
+                fc = m.get("field_confidence") or {}
+                fs = m.get("field_status") or {}
+                if isinstance(fc, dict) and "treatment_relationships" in fc:
+                    rel_scores.append(float(fc["treatment_relationships"]))
+                if m.get("requires_manual_review") or m.get("field_conflicts") or any(
+                    fs.get(k) in ("missing", "conflicting", "requires_review")
+                    for k in ("strength", "route", "formulation", "medicine_name")
+                ):
+                    critical_uncertain = True
+
+        scores["treatment_relationship_confidence"] = round(
+            (sum(rel_scores) / len(rel_scores)) if rel_scores else (80.0 if meds else 0.0),
+            1,
+        )
+
+        # Overall confidence (weighted average, capped when clinically critical fields are uncertain)
+        raw_overall = ConfidenceCalculator._calculate_overall_confidence(
             scores, schema_valid, processing_time, document_type, extracted_data, ocr_text
         )
+        if document_type == "prescription" and critical_uncertain:
+            raw_overall = min(raw_overall, 64.9)
+        scores["overall_confidence"] = round(raw_overall, 1)
         
         return scores
     

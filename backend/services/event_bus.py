@@ -24,7 +24,7 @@ class EventBus:
                 try:
                     handler(payload)
                 except Exception as e:
-                    logger.error(f"Error handling event {event_type}: {str(e)}")
+                    logger.error(f"Error handling event {event_type}: {type(e).__name__}")
 
 # Global instance for the application
 domain_event_bus = EventBus()

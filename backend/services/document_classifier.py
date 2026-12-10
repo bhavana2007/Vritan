@@ -3,6 +3,7 @@ Medical Document Classification System
 Classifies medical documents into 16 categories with confidence scoring
 """
 
+from settings import local_debug
 import json
 import os
 import re
@@ -10,12 +11,12 @@ from typing import Any
 from pathlib import Path
 
 import requests
-from dotenv import load_dotenv
 
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-GEMINI_MODEL = "gemini-3.5-flash"
+from services.provider_budget import take_provider_request
+
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
 GEMINI_API_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
     f"{GEMINI_MODEL}:generateContent"
@@ -290,7 +291,7 @@ def _extract_json_object(value: str) -> dict[str, Any] | None:
             parsed = json.loads(json_str)
             return parsed if isinstance(parsed, dict) else None
         except json.JSONDecodeError as e:
-            print(f"[CLASSIFIER] JSON extraction failed. Error: {e}. Truncated preview: {json_str[:100]}...")
+            local_debug(f"[CLASSIFIER] JSON extraction failed. Error: {e}. Truncated preview: {json_str[:100]}...")
             return None
 
     return None
@@ -327,7 +328,10 @@ def classify_document_gemini(ocr_text: str) -> dict[str, Any]:
     Use Gemini to classify the document with high accuracy.
     Returns classification with confidence and reasoning.
     """
-    if not GEMINI_API_KEY:
+    from services.gemini_service import _gemini_api_key, _gemini_api_url
+    api_key = GEMINI_API_KEY or _gemini_api_key()
+    api_url = _gemini_api_url()
+    if not api_key or not take_provider_request("gemini", document=True):
         # Fallback to heuristic if API key not available
         doc_type, confidence = classify_document_heuristic(ocr_text)
         return {
@@ -398,15 +402,15 @@ Rules:
 
     try:
         response = requests.post(
-            GEMINI_API_URL,
-            params={"key": GEMINI_API_KEY},
+            api_url,
+            headers={"x-goog-api-key": api_key},
             json=payload,
-            timeout=60,
+            timeout=(3, 20),
         )
         response.raise_for_status()
         result = response.json()
     except (requests.RequestException, ValueError) as e:
-        print(f"[CLASSIFIER] Gemini API error: {e}")
+        local_debug(f"[CLASSIFIER] Gemini API error: {e}")
         # Fallback to heuristic
         doc_type, confidence = classify_document_heuristic(ocr_text)
         return {
@@ -426,7 +430,7 @@ Rules:
 
     parsed = _extract_json_object(text) if text else None
     if not parsed:
-        print(f"[CLASSIFIER] Failed to parse Gemini response")
+        local_debug(f"[CLASSIFIER] Failed to parse Gemini response")
         doc_type, confidence = classify_document_heuristic(ocr_text)
         return {
             "document_type": doc_type,

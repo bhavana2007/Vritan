@@ -4,6 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from database import Base, get_db
 from main import app
@@ -11,8 +12,7 @@ from models import User, Patient, Doctor, MedicalRecord, Prescription, Prescript
 from routers.auth import _medical_record_public, _resolve_record_title_and_condition
 
 # Setup a clean in-memory test database for these metadata/search tests
-SQLALCHEMY_DATABASE_URL = "sqlite:///./test_metadata_search.db"
-engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
+engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 
@@ -57,7 +57,9 @@ def setup_db():
     db.commit()
 
     db.close()
-    yield
+    with pytest.MonkeyPatch.context() as patches:
+        patches.setitem(app.dependency_overrides, get_db, override_get_db)
+        yield
     Base.metadata.drop_all(bind=engine)
 
 
@@ -68,7 +70,6 @@ def override_get_db():
     finally:
         db.close()
 
-app.dependency_overrides[get_db] = override_get_db
 client = TestClient(app)
 
 

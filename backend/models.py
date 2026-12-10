@@ -1,4 +1,4 @@
-from sqlalchemy import Boolean, Column, Date, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Column, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
@@ -133,6 +133,13 @@ class Doctor(Base):
     clinic_district = Column(String(100), nullable=True)
     clinic_mandal = Column(String(100), nullable=True)
     clinic_city = Column(String(100), nullable=True)
+    clinic_landmark = Column(String(255), nullable=True)
+    clinic_latitude = Column(String(50), nullable=True)
+    clinic_longitude = Column(String(50), nullable=True)
+    clinic_google_place_id = Column(String(128), nullable=True)
+    clinic_location_verified = Column(Boolean, default=False, nullable=False)
+    clinic_location_verification_status = Column(String(50), default="UNVERIFIED", nullable=False)
+    clinic_location_updated_at = Column(DateTime, nullable=True)
     consultation_modes = Column(String(100), nullable=True)
     medical_license_number = Column(String(100), unique=True, index=True)
     years_of_experience = Column(Integer, nullable=True)
@@ -219,7 +226,7 @@ class MedicalRecord(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     patient_id = Column(Integer, ForeignKey("patients.id"), nullable=False, index=True)
-    record_type = Column(String(20), nullable=False)
+    record_type = Column(String(32), nullable=False)
     file_url = Column(String(255), nullable=False)
     original_filename = Column(String(255), nullable=False)
     uploaded_at = Column(DateTime, server_default=func.now())
@@ -247,7 +254,15 @@ class MedicalRecord(Base):
     document_title = Column(String(255), nullable=True)
     condition = Column(String(255), nullable=True)
     condition_status = Column(String(50), nullable=True)
-    
+    prescription_issue_date = Column(Date, nullable=True)
+    prescription_date_raw = Column(String(64), nullable=True)
+    prescription_date_status = Column(String(32), nullable=True)
+    consultation_date = Column(Date, nullable=True)
+    extraction_date = Column(DateTime, nullable=True)
+    last_modified_at = Column(DateTime, nullable=True)
+    extraction_version = Column(Integer, default=1, nullable=False, server_default="1")
+    last_reanalyzed_at = Column(DateTime, nullable=True)
+
     laboratory_id = Column(Integer, ForeignKey("laboratories.id"), nullable=True)
     technician_id = Column(Integer, ForeignKey("lab_technicians.id"), nullable=True)
     verification_status = Column(String(50), nullable=True)
@@ -256,6 +271,49 @@ class MedicalRecord(Base):
     laboratory = relationship("Laboratory", back_populates="medical_records")
     technician = relationship("LabTechnician", back_populates="medical_records")
     verifications = relationship("PrescriptionVerification", back_populates="medical_record", cascade="all, delete-orphan")
+    extraction_versions = relationship(
+        "MedicalRecordExtractionVersion",
+        back_populates="medical_record",
+        cascade="all, delete-orphan",
+        order_by="MedicalRecordExtractionVersion.version_number",
+    )
+
+
+class MedicalRecordExtractionVersion(Base):
+    __tablename__ = "medical_record_extraction_versions"
+    __table_args__ = (
+        UniqueConstraint("medical_record_id", "version_number", name="uq_mr_extraction_version"),
+        UniqueConstraint("medical_record_id", "idempotency_key", name="uq_mr_extraction_idem"),
+        Index("ix_mr_extraction_status", "medical_record_id", "status"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    medical_record_id = Column(Integer, ForeignKey("medical_records.id"), nullable=False, index=True)
+    version_number = Column(Integer, nullable=False)
+    idempotency_key = Column(String(128), nullable=True)
+    triggered_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    trigger_source = Column(String(32), default="patient_reanalyze", nullable=False)
+    status = Column(String(32), default="pending_review", nullable=False)
+    ai_status = Column(String(50), nullable=True)
+    confidence_score = Column(Float, nullable=True)
+    ocr_quality_score = Column(Float, nullable=True)
+    prescription_issue_date = Column(Date, nullable=True)
+    prescription_date_raw = Column(String(64), nullable=True)
+    prescription_date_status = Column(String(32), nullable=True)
+    consultation_date = Column(Date, nullable=True)
+    detected_medicines_json = Column(Text, nullable=True)
+    treatment_groups_json = Column(Text, nullable=True)
+    structured_data_json = Column(Text, nullable=True)
+    comparison_diff_json = Column(Text, nullable=True)
+    failure_reason = Column(String(500), nullable=True)
+    reviewed_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    reviewed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    applied_at = Column(DateTime, nullable=True)
+
+    medical_record = relationship("MedicalRecord", back_populates="extraction_versions")
+    triggered_by_user = relationship("User", foreign_keys=[triggered_by_user_id])
+    reviewed_by_user = relationship("User", foreign_keys=[reviewed_by_user_id])
 
 
 class AccessRequest(Base):
@@ -389,6 +447,16 @@ class Laboratory(Base):
     name = Column(String(255), nullable=False)
     license_number = Column(String(100), unique=True, index=True, nullable=False)
     address = Column(String(255), nullable=True)
+    city = Column(String(100), nullable=True)
+    district = Column(String(100), nullable=True)
+    state = Column(String(100), nullable=True)
+    pincode = Column(String(20), nullable=True)
+    landmark = Column(String(255), nullable=True)
+    latitude = Column(String(50), nullable=True)
+    longitude = Column(String(50), nullable=True)
+    google_place_id = Column(String(128), nullable=True)
+    location_verified = Column(Boolean, default=False, nullable=False)
+    location_updated_at = Column(DateTime, nullable=True)
     is_active = Column(Boolean, default=True)
     verification_status = Column(String(50), default=VerificationState.PENDING_EMAIL_VERIFICATION.value, nullable=False)
     verification_document_url = Column(String(255), nullable=True)
@@ -450,3 +518,5 @@ from lab_models import *
 from org_models import *
 
 from notification_models import *
+
+from medicine_models import *

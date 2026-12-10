@@ -1,26 +1,19 @@
-from pathlib import Path
-
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from database import engine, Base
-import models
+from contextlib import asynccontextmanager
+import asyncio
+import logging
 import os
 
-import inspect
-import appointment_utils
-print("================ DEBUG ================")
-print("APPOINTMENT_UTILS LOADED FROM:", appointment_utils.__file__)
-print("SYNC FUNCTION:", inspect.getsourcefile(appointment_utils.sync_appointment_status))
-print("SYNC SIGNATURE:", inspect.signature(appointment_utils.sync_appointment_status))
-print("=======================================")
-
-from fastapi import Depends
-from fastapi.staticfiles import StaticFiles
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from database import engine, get_db
 from models import Base, Admin, MedicineMaster
+from routers import account as account_router
 from routers import admin as admin_router
 from routers import auth as auth_router
 from routers import doctor as doctor_router # New router
@@ -33,23 +26,120 @@ from routers import organization as organization_router
 from routers import voice as voice_router
 from routers import doctor_schedule as doctor_schedule_router
 from routers.api.v1 import hospitals as hospitals_router
-from utils.middleware import RequestIDMiddleware, domain_exception_handler, generic_exception_handler
+from routers.api.v1 import locations as locations_router
+from routers.api.v1 import medicines as medicines_router
+from routers.api.v1 import pharmacy as pharmacy_router
+from routers.api.v1 import laboratory as diagnostic_router
+from routers.api.v1 import branch_documents, diagnostic_results, government as government_router, laboratory_affiliations
+from lab_models import DiagnosticAssignment, PHASE5_TABLES
+from pharmacy_models import PHARMACY_FULFILLMENT_TABLES
+from utils.middleware import (AccessLogPrivacyFilter, AuthRateLimitMiddleware, BodyLimitMiddleware,
+                              RequestIDMiddleware, domain_exception_handler, generic_exception_handler)
 from utils.exceptions import DomainException
-from security import hash_password
+from security import DEVELOPMENT_ADMIN_PASSWORD, hash_password, reject_default_admin_password, validate_production_jwt_secret
+from services.governance import enforce_governance_access
+from services.private_files import check_storage
+from firebase_config import initialize_firebase
+from settings import allowed_origins, app_environment, full_staging_enabled, hosted, local_development, validate_environment
 
-from dotenv import load_dotenv
+IS_PRODUCTION = not local_development()
+PRESERVE_MANUAL_SQLITE = (
+    app_environment() == "test"
+    and bool(os.getenv("VRITAN_MANUAL_SQLITE"))
+    and os.getenv("VRITAN_PRESERVE_MANUAL_SQLITE") == "1"
+)
 
-load_dotenv()
 
-app = FastAPI(title="Vritan API")
-UPLOAD_DIR = Path(__file__).resolve().parent / "uploads"
-UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-SIGNATURE_DIR = UPLOAD_DIR / "signatures"
-SIGNATURE_DIR.mkdir(parents=True, exist_ok=True)
+def validate_production_schema():
+    optional = set() if hosted() else PHARMACY_FULFILLMENT_TABLES | {DiagnosticAssignment.__tablename__} | PHASE5_TABLES
+    inspector = inspect(engine)
+    existing_tables = set(inspector.get_table_names())
+    missing = []
+    for table in Base.metadata.sorted_tables:
+        if table.name in optional:
+            continue
+        if table.name not in existing_tables:
+            missing.append(table.name)
+            continue
+        columns = {column["name"] for column in inspector.get_columns(table.name)}
+        missing.extend(f"{table.name}.{name}" for name in sorted(set(table.columns.keys()) - columns))
+    if missing:
+        raise RuntimeError("Apply approved migrations before starting production. Missing schema: " + ", ".join(missing))
 
-Base.metadata.create_all(bind=engine)
+
+@asynccontextmanager
+async def lifespan(_app):
+    validate_environment()
+    stop_notices = asyncio.Event()
+    notice_worker = None
+    try:
+        if IS_PRODUCTION:
+            validate_production_jwt_secret()
+            if hosted() and initialize_firebase() is None:
+                raise RuntimeError("Firebase Admin startup validation failed")
+            try:
+                validate_production_schema()
+                with Session(engine) as db:
+                    reject_default_admin_password(db)
+                    if hosted():
+                        installed = db.execute(text("SELECT applied FROM vritan_schema_version WHERE version = 2")).scalar()
+                        if installed != 1:
+                            raise RuntimeError("Complete the explicit staging account identity migration")
+                        from services.provider_budget import ensure_provider_tables
+
+                        if not ensure_provider_tables(db.connection()):
+                            raise RuntimeError("Apply migration 0003 for email delivery policy before starting the API")
+            except SQLAlchemyError:
+                raise RuntimeError("Database startup validation failed. Check connectivity and schema version") from None
+        if app_environment() != "test" or PRESERVE_MANUAL_SQLITE:
+            from services.stakeholder_notices import run_worker
+
+            notice_worker = asyncio.create_task(run_worker(stop_notices))
+        yield
+    finally:
+        if notice_worker is not None:
+            stop_notices.set()
+            try:
+                await asyncio.wait_for(notice_worker, timeout=15)
+            except TimeoutError:
+                logging.getLogger(__name__).warning("Notification worker stopped with a leased attempt")
+        engine.dispose()
+
+
+app = FastAPI(title="Vritan API", dependencies=[Depends(enforce_governance_access)], lifespan=lifespan,
+              docs_url=None if hosted() else "/docs", redoc_url=None if hosted() else "/redoc",
+              openapi_url=None if hosted() else "/openapi.json")
+logging.getLogger("uvicorn.access").addFilter(AccessLogPrivacyFilter())
+
+
+ADDITIVE_MEDICINE_TABLES = {
+    "medicine_ingredients",
+    "medicine_formulations",
+    "medicine_products",
+    "medicine_price_observations",
+    "prescription_alternative_requests",
+    "prescription_substitution_audits",
+    "medical_record_extraction_versions",
+}
+ADDITIVE_STAKEHOLDER_TABLES = {"stakeholder_notices", "stakeholder_mail_attempts"}
+
+if not IS_PRODUCTION and not PRESERVE_MANUAL_SQLITE:
+    Base.metadata.create_all(
+        bind=engine,
+        tables=[table for table in Base.metadata.sorted_tables if table.name not in PHARMACY_FULFILLMENT_TABLES],
+    )
+elif not IS_PRODUCTION and PRESERVE_MANUAL_SQLITE:
+    # Create only the additive tables needed by this staging copy.
+    Base.metadata.create_all(
+        bind=engine,
+        tables=[table for table in Base.metadata.sorted_tables
+                if table.name in ADDITIVE_MEDICINE_TABLES | ADDITIVE_STAKEHOLDER_TABLES],
+        checkfirst=True,
+    )
 
 def check_and_add_ai_status_column():
+    if IS_PRODUCTION or PRESERVE_MANUAL_SQLITE:
+        return
     try:
         from sqlalchemy import inspect, text
         inspector = inspect(engine)
@@ -77,20 +167,21 @@ check_and_add_ai_status_column()
 
 
 def bootstrap_admin():
-    """Create default admin account if none exists."""
+    """Create the development administrator on an empty development database."""
+    if IS_PRODUCTION or PRESERVE_MANUAL_SQLITE:
+        return
     with Session(engine) as db:
         admin_count = db.query(Admin).count()
         if admin_count == 0:
             print("ADMIN BOOTSTRAP - Creating default admin account")
             default_admin = Admin(
                 email="vritanadmin@gmail.com",
-                password=hash_password("Admin@123"),
+                password=hash_password(DEVELOPMENT_ADMIN_PASSWORD),
                 is_active=True,
             )
             db.add(default_admin)
             db.commit()
             print("ADMIN CREATED - Default admin account created successfully")
-            print("ADMIN CREDENTIALS - Email: vritanadmin@gmail.com, Password: Admin@123")
         else:
             print("ADMIN EXISTS - Admin account already exists, skipping bootstrap")
 
@@ -99,6 +190,8 @@ bootstrap_admin()
 
 
 def bootstrap_medicines():
+    if IS_PRODUCTION or PRESERVE_MANUAL_SQLITE:
+        return
     """Seed a tiny real-medicine fallback for fresh development databases."""
     with Session(engine) as db:
         if db.query(MedicineMaster).count() == 0:
@@ -119,7 +212,9 @@ def bootstrap_medicines():
             print("MEDICINES BOOTSTRAP - Seeding successful")
 
 
-def ensure_table_columns(table_name: str, required_columns: dict[str, str]):
+def ensure_table_columns(table_name: str, required_columns: dict[str, str], *, allow_preserved_sqlite: bool = False):
+    if IS_PRODUCTION or (PRESERVE_MANUAL_SQLITE and not allow_preserved_sqlite):
+        return
     inspector = inspect(engine)
     if table_name not in inspector.get_table_names():
         return
@@ -167,7 +262,16 @@ ensure_table_columns(
         "schema_validation_passed": "BOOLEAN NULL",
         "validation_errors": "TEXT NULL",
         "component_confidence": "TEXT NULL",
+        "prescription_issue_date": "DATE NULL",
+        "prescription_date_raw": "VARCHAR(64) NULL",
+        "prescription_date_status": "VARCHAR(32) NULL",
+        "consultation_date": "DATE NULL",
+        "extraction_date": "DATETIME NULL",
+        "last_modified_at": "DATETIME NULL",
+        "extraction_version": "INT NOT NULL DEFAULT 1",
+        "last_reanalyzed_at": "DATETIME NULL",
     },
+    allow_preserved_sqlite=True,
 )
 ensure_table_columns(
     "doctors",
@@ -197,22 +301,91 @@ ensure_table_columns(
         "clinic_district": "VARCHAR(100) NULL",
         "clinic_mandal": "VARCHAR(100) NULL",
         "clinic_city": "VARCHAR(100) NULL",
+        "clinic_landmark": "VARCHAR(255) NULL",
+        "clinic_latitude": "VARCHAR(50) NULL",
+        "clinic_longitude": "VARCHAR(50) NULL",
+        "clinic_google_place_id": "VARCHAR(128) NULL",
+        "clinic_location_verified": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "clinic_location_verification_status": "VARCHAR(50) NOT NULL DEFAULT 'UNVERIFIED'",
+        "clinic_location_updated_at": "DATETIME NULL",
         "consultation_modes": "VARCHAR(100) NULL",
         "identity_proof_url": "VARCHAR(255) NULL",
         "degree_certificates_url": "VARCHAR(255) NULL",
     },
+    allow_preserved_sqlite=True,
 )
 ensure_table_columns(
     "organizations",
     {
         "vritan_id": "VARCHAR(50) NULL",
     },
+    allow_preserved_sqlite=True,
 )
 ensure_table_columns(
     "pharmacies",
     {
         "vritan_id": "VARCHAR(50) NULL",
+        "landmark": "VARCHAR(255) NULL",
+        "google_place_id": "VARCHAR(128) NULL",
+        "location_verified": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "location_updated_at": "DATETIME NULL",
     },
+    allow_preserved_sqlite=True,
+)
+ensure_table_columns(
+    "branches",
+    {
+        "city": "VARCHAR(100) NULL",
+        "district": "VARCHAR(100) NULL",
+        "state": "VARCHAR(100) NULL",
+        "pincode": "VARCHAR(20) NULL",
+        "landmark": "VARCHAR(255) NULL",
+        "google_place_id": "VARCHAR(128) NULL",
+        "location_verified": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "location_verification_status": "VARCHAR(50) NOT NULL DEFAULT 'UNVERIFIED'",
+        "location_updated_at": "DATETIME NULL",
+    },
+    allow_preserved_sqlite=True,
+)
+ensure_table_columns(
+    "laboratories",
+    {
+        "city": "VARCHAR(100) NULL",
+        "district": "VARCHAR(100) NULL",
+        "state": "VARCHAR(100) NULL",
+        "pincode": "VARCHAR(20) NULL",
+        "landmark": "VARCHAR(255) NULL",
+        "latitude": "VARCHAR(50) NULL",
+        "longitude": "VARCHAR(50) NULL",
+        "google_place_id": "VARCHAR(128) NULL",
+        "location_verified": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "location_updated_at": "DATETIME NULL",
+    },
+    allow_preserved_sqlite=True,
+)
+ensure_table_columns(
+    "appointments",
+    {
+        "booked_location_name": "VARCHAR(255) NULL",
+        "booked_branch_name": "VARCHAR(255) NULL",
+        "booked_department_name": "VARCHAR(255) NULL",
+        "booked_address": "TEXT NULL",
+        "booked_city": "VARCHAR(100) NULL",
+        "booked_district": "VARCHAR(100) NULL",
+        "booked_state": "VARCHAR(100) NULL",
+        "booked_pincode": "VARCHAR(20) NULL",
+        "booked_landmark": "VARCHAR(255) NULL",
+        "booked_latitude": "VARCHAR(50) NULL",
+        "booked_longitude": "VARCHAR(50) NULL",
+        "booked_google_place_id": "VARCHAR(128) NULL",
+        "booked_location_verified": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "booked_location_updated_at": "DATETIME NULL",
+        "location_change_status": "VARCHAR(50) NOT NULL DEFAULT 'NONE'",
+        "location_change_notice": "TEXT NULL",
+        "location_changed_at": "DATETIME NULL",
+        "location_confirmed_at": "DATETIME NULL",
+    },
+    allow_preserved_sqlite=True,
 )
 ensure_table_columns(
     "notifications",
@@ -430,15 +603,32 @@ ensure_table_columns(
         "verification_status": "VARCHAR(50) DEFAULT 'PENDING_EMAIL_VERIFICATION'"
     }
 )
-try:
-    with engine.begin() as connection:
-        # Check if engine dialect is mysql
-        if engine.dialect.name == "mysql":
-            connection.execute(text("ALTER TABLE laboratories MODIFY COLUMN verification_status VARCHAR(50) NOT NULL DEFAULT 'PENDING_EMAIL_VERIFICATION'"))
-        else:
-            connection.execute(text("ALTER TABLE laboratories ALTER COLUMN verification_status VARCHAR(50)"))
-except Exception as e:
-    print(f"Failed to migrate laboratories.verification_status column length: {e}")
+ensure_table_columns(
+    "organization_invitations",
+    {
+        "employment_type": "VARCHAR(20) NOT NULL DEFAULT 'EMPLOYED'",
+        "message": "TEXT NULL",
+        "invited_user_id": "INT NULL",
+        "declined_at": "DATETIME NULL",
+        "cancelled_at": "DATETIME NULL",
+    }
+)
+ensure_table_columns(
+    "branch_doctor_affiliations",
+    {
+        "designation": "VARCHAR(100) NULL",
+        "ended_at": "DATETIME NULL",
+        "ended_by_id": "INT NULL",
+        "end_reason": "TEXT NULL",
+    }
+)
+if not IS_PRODUCTION and not PRESERVE_MANUAL_SQLITE:
+    try:
+        with engine.begin() as connection:
+            if engine.dialect.name == "mysql":
+                connection.execute(text("ALTER TABLE laboratories MODIFY COLUMN verification_status VARCHAR(50) NOT NULL DEFAULT 'PENDING_EMAIL_VERIFICATION'"))
+    except Exception as e:
+        print(f"Failed to migrate laboratories.verification_status column length: {e}")
 
 bootstrap_medicines()
 
@@ -446,6 +636,8 @@ bootstrap_medicines()
 
 def bootstrap_laboratory():
     """Seed a default laboratory and a technician account for E2E testing."""
+    if IS_PRODUCTION or PRESERVE_MANUAL_SQLITE:
+        return
     from models import Laboratory, LabTechnician, User
     with Session(engine) as db:
         # Backfill: ensure existing lab has APPROVED status
@@ -501,6 +693,8 @@ bootstrap_laboratory()
 
 def backfill_verification_statuses():
     """Ensure all users and stakeholders have correct standardized verification_status values."""
+    if IS_PRODUCTION or PRESERVE_MANUAL_SQLITE:
+        return
     from models import User, Doctor, Laboratory, GovernmentAuthority
     from org_models import Organization
     from pharmacy_models import Pharmacy
@@ -516,7 +710,11 @@ def backfill_verification_statuses():
         # 2. Backfill other users based on their profiles
         all_users = db.query(User).filter(~User.role.in_(["patient", "admin"])).all()
         for u in all_users:
-            status = "PENDING_EMAIL_VERIFICATION"
+            # Preserve the account lifecycle when a role has no separate profile status.
+            # In particular branch administrators are approved on the User row.
+            if (u.verification_status or "").upper() in {"SUSPENDED", "REJECTED"}:
+                continue
+            status = u.verification_status or "PENDING_EMAIL_VERIFICATION"
             # Resolve profile status
             if u.role == "doctor" and u.doctor:
                 status = u.doctor.verification_status
@@ -580,7 +778,14 @@ def backfill_verification_statuses():
 
 backfill_verification_statuses()
 
-with engine.begin() as connection:
+def normalize_legacy_doctors():
+    if IS_PRODUCTION or PRESERVE_MANUAL_SQLITE:
+        return
+    with engine.begin() as connection:
+        _normalize_legacy_doctors(connection)
+
+
+def _normalize_legacy_doctors(connection):
     # Migrate column size to prevent truncation (SQLite vs MySQL safe)
     try:
         connection.execute(text("ALTER TABLE doctors MODIFY COLUMN verification_status VARCHAR(50) NOT NULL DEFAULT 'PENDING_EMAIL_VERIFICATION'"))
@@ -608,45 +813,55 @@ with engine.begin() as connection:
     except Exception:
         pass
 
-frontend_url = os.getenv("FRONTEND_URL")
-allowed_origins = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "https://vritan-pied.vercel.app"
-]
-if frontend_url:
-    allowed_origins.append(frontend_url)
+normalize_legacy_doctors()
 
+if hosted():
+    app.add_middleware(BodyLimitMiddleware)
+if hosted() or full_staging_enabled():
+    app.add_middleware(AuthRateLimitMiddleware)
+app.add_middleware(RequestIDMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
-    allow_credentials=True,
+    allow_origins=allowed_origins(),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Retry-After"],
 )
-
-app.add_middleware(RequestIDMiddleware)
 
 app.add_exception_handler(DomainException, domain_exception_handler)
 app.add_exception_handler(Exception, generic_exception_handler)
 
-# Mount static file directories
-app.mount("/uploads", StaticFiles(directory=str(UPLOAD_DIR)), name="uploads")
 
+@app.exception_handler(RequestValidationError)
+async def request_validation_error(_request: Request, exc: RequestValidationError):
+    detail = [{"loc": item["loc"], "msg": item["msg"], "type": item["type"]} for item in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": detail}, headers={"Cache-Control": "private, no-store"})
+
+# Mount static file directories
+
+app.include_router(account_router.router)
 app.include_router(auth_router.router)
 app.include_router(admin_router.router)
 app.include_router(doctor_router.router) # Include doctor router
 app.include_router(prescriptions_router.router)
 app.include_router(lab_router.router)
+app.include_router(diagnostic_router.router)
+app.include_router(diagnostic_results.router)
+app.include_router(laboratory_affiliations.router)
 app.include_router(notifications_router.router)
 app.include_router(profile_router.router)
+app.include_router(profile_router.avatar_router)
 app.include_router(appointments_router.router)
 app.include_router(organization_router.router)
+app.include_router(branch_documents.router)
 app.include_router(hospitals_router.router)
+app.include_router(locations_router.router)
+app.include_router(medicines_router.router)
+app.include_router(pharmacy_router.router)
 app.include_router(voice_router.router)
 app.include_router(doctor_schedule_router.router)
+app.include_router(government_router.router)
 
 from routers import patient_portal
 app.include_router(patient_portal.router)
@@ -662,6 +877,8 @@ CACHE_TTL_SECONDS = 300  # 5 minutes cache
 
 @app.get("/public/platform-summary")
 def get_public_platform_summary(db: Session = Depends(get_db)):
+    if hosted():
+        raise HTTPException(status_code=404, detail="Platform summary unavailable")
     current_time = time.time()
     if PLATFORM_SUMMARY_CACHE["data"] and (current_time - PLATFORM_SUMMARY_CACHE["last_updated"] < CACHE_TTL_SECONDS):
         return PLATFORM_SUMMARY_CACHE["data"]
@@ -710,4 +927,53 @@ def get_public_platform_summary(db: Session = Depends(get_db)):
 @app.get("/")
 def home():
     return {"message": "Vritan Backend Running Successfully"}
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.get("/public/staging-capabilities")
+def staging_capabilities():
+    if not full_staging_enabled() and app_environment() != "staging":
+        raise HTTPException(status_code=404, detail="Not found")
+    from services.email_service import get_smtp_status
+    from services.provider_budget import _ai_ocr_explicitly_disabled, get_document_policy
+    from firebase_config import patient_auth_mode
+
+    try:
+        fb_mode = patient_auth_mode()
+    except RuntimeError:
+        fb_mode = "unconfigured"
+
+    processing = not _ai_ocr_explicitly_disabled()
+    smtp_status = get_smtp_status()
+    ai_ok = processing and bool(os.getenv("GEMINI_API_KEY"))
+    ocr_ok = processing and bool(os.getenv("OCR_SPACE_API_KEY"))
+    return {
+        "full_staging": full_staging_enabled(),
+        "ai_configured": ai_ok,
+        "ocr_configured": ocr_ok,
+        "voice_configured": ai_ok,
+        "email_configured": bool(smtp_status.get("available")),
+        "email_transport": smtp_status.get("transport"),
+        "email_compromised_blocked": bool(smtp_status.get("compromised_blocked")),
+        "sandbox_email_configured": bool(smtp_status.get("available")),
+        "firebase_mode": fb_mode,
+        "firebase_project_id": os.getenv("FIREBASE_PROJECT_ID") or None,
+        "document_policy": get_document_policy(),
+    }
+
+
+@app.get("/ready")
+def readiness():
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError:
+        raise HTTPException(status_code=503, detail="Database unavailable") from None
+    if hosted():
+        check_storage()
+    return {"status": "ready"}
 

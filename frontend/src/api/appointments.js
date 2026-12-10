@@ -23,5 +23,15 @@ export const appointmentsApi = {
     }
     return apiClient.get(`/api/v1/appointments/book/status?${params.toString()}`);
   },
-  cancelAppointment: (id) => apiClient.post(`/patient/appointments/${id}/cancel`)
+  cancelAppointment: (id) => apiClient.post(`/patient/appointments/${id}/cancel`),
+  rescheduleAppointment: (id, payload) => apiClient.post(`/patient/appointments/${id}/reschedule`, payload),
+  confirmLocationChange: (id, decision) =>
+    apiClient.post(`/patient/appointments/${id}/confirm-location-change`, { decision }),
+  discoverAppointments: (params) => {
+    const query = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== "") query.set(k, String(v));
+    });
+    return apiClient.get(`/patient/appointments/discover?${query.toString()}`);
+  }
 };

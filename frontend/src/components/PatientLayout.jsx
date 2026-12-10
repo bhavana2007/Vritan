@@ -59,9 +59,15 @@ const PatientLayout = () => {
     localStorage.setItem('vritan_sidebar_collapsed', isCollapsed);
   }, [isCollapsed]);
 
-  // Close mobile sidebar and handle scroll restoration when route changes
+  // Close mobile sidebar and voice agent, stop speech, and handle scroll restoration when route changes
   useEffect(() => {
     setIsMobileOpen(false);
+    setIsVoiceAgentOpen(false);
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch (e) {}
+    }
     
     // Scroll restoration
     const mainElement = document.getElementById('patient-main-content');
@@ -69,6 +75,17 @@ const PatientLayout = () => {
         mainElement.scrollTo(0, 0);
     }
   }, [location.pathname]);
+
+  // Clean up any speech synthesis when PatientLayout unmounts (e.g. on logout or switching portal)
+  useEffect(() => {
+    return () => {
+      if (typeof window !== "undefined" && window.speechSynthesis) {
+        try {
+          window.speechSynthesis.cancel();
+        } catch (e) {}
+      }
+    };
+  }, []);
 
   // Document Title update
   useEffect(() => {
@@ -167,13 +184,15 @@ const PatientLayout = () => {
         />
       )}
       {/* Panel */}
-      <div className={`fixed inset-y-0 right-0 z-50 w-full md:w-[400px] lg:w-[450px] shadow-2xl transform transition-transform duration-300 ease-in-out ${isVoiceAgentOpen ? 'translate-x-0' : 'translate-x-full'}`}>
-        <VoiceAssistant 
-          standalone={false} 
-          onClose={() => setIsVoiceAgentOpen(false)}
-          isOpen={isVoiceAgentOpen}
-          onOpen={() => setIsVoiceAgentOpen(true)}
-        />
+      <div className={`fixed inset-y-0 right-0 z-50 w-full md:w-[400px] lg:w-[450px] shadow-2xl transform transition-transform duration-300 ease-in-out ${isVoiceAgentOpen ? 'translate-x-0 pointer-events-auto' : 'translate-x-full pointer-events-none'}`}>
+        {isVoiceAgentOpen && (
+          <VoiceAssistant 
+            standalone={false} 
+            onClose={() => setIsVoiceAgentOpen(false)}
+            isOpen={isVoiceAgentOpen}
+            onOpen={() => setIsVoiceAgentOpen(true)}
+          />
+        )}
       </div>
 
     </div>

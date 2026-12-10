@@ -1,102 +1,725 @@
 # backend/services/email_service.py
 
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import logging
+from contextlib import contextmanager
+from settings import app_environment, configured_values, full_staging_enabled
 import os
 import smtplib
+import ssl
+import requests
+from html import escape
+from email_validator import EmailNotValidError, validate_email
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
-from pathlib import Path
 from typing import Optional
 
-from dotenv import load_dotenv
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
-
-SMTP_SERVER = os.getenv("SMTP_HOST", os.getenv("SMTP_SERVER", "smtp.gmail.com"))
-SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
-SMTP_USERNAME = os.getenv("SMTP_EMAIL", os.getenv("SMTP_USERNAME", "medilockeradmin@gmail.com"))
-SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "zmnrdqaxseqcjifm")
-ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "medilockeradmin@gmail.com")
-FROM_EMAIL = os.getenv("FROM_EMAIL", SMTP_USERNAME)
-
-
-def _log_email_config():
-    """Log email configuration status (without exposing passwords)."""
-    print("EMAIL STARTED - Checking configuration...")
-    print(f"SMTP_SERVER: {SMTP_SERVER}")
-    print(f"SMTP_PORT: {SMTP_PORT}")
-    print(f"SMTP_USERNAME: {'SET' if SMTP_USERNAME else 'MISSING'}")
-    print(f"SMTP_PASSWORD: {'SET' if SMTP_PASSWORD else 'MISSING'}")
-    print(f"ADMIN_EMAIL: {ADMIN_EMAIL}")
-    print(f"FROM_EMAIL: {FROM_EMAIL}")
+from database import engine
+from services.provider_budget import (
+    DAILY_LIMITS,
+    EMAIL_MONTHLY_LIMIT,
+    ensure_provider_tables,
+    record_integration_event,
+    reserve_provider_usage,
+    _upsert_sql,
+)
 
 
-def _send_email(to_email: str, subject: str, html_content: str) -> bool:
-    """Send email using SMTP."""
-    _log_email_config()
-    
-    if not SMTP_USERNAME or not SMTP_PASSWORD:
-        print("EMAIL FAILED - SMTP_USERNAME or SMTP_PASSWORD missing")
-        print("Please set SMTP_USERNAME and SMTP_PASSWORD in your .env file")
+logger = logging.getLogger(__name__)
+
+# Historical credential exposed in earlier git history; never reuse in staging or hosted environments.
+_COMPROMISED_CREDENTIAL_SHA256 = frozenset({
+    "a1d301b7e62d791f5dec2c4708f8966f68d21ff4dac8d47b15daa394d23d42f3",
+})
+_BLOCKED_SYNTHETIC_DOMAINS = {
+    "example.com",
+    "example.org",
+    "example.net",
+    "example.edu",
+    "example.test",
+    "invalid",
+    "test.invalid",
+    "localhost",
+    "demo.vritan.internal",
+    "home.arpa",
+}
+
+
+@dataclass(frozen=True)
+class EmailDelivery:
+    code: str = "accepted"
+    retry_after: int | None = None
+    retryable: bool = False
+
+    def __bool__(self):
+        return self.code in {"accepted", "captured"}
+
+    @property
+    def message(self):
+        return {
+            "unauthorized_recipient": "This address is outside the email delivery policy. Contact your administrator or use an authorized address.",
+            "reserved_recipient": "Enter a real email address that can receive mail.",
+            "authentication_failed": "The mail server rejected VRITAN’s SMTP credentials. Contact support.",
+            "provider_rejection": "The mail provider rejected the message. Check the address or contact support.",
+            "network_failure": "The mail provider could not be reached. Try again later.",
+            "smtp_protocol_failure": "The mail provider could not complete delivery. Try again later.",
+            "smtp_outcome_unknown": "The connection ended during submission. SMTP acceptance could not be confirmed.",
+            "recipient_rate_limited": "This address has reached its daily email limit. Try again after the limit resets.",
+            "otp_rate_limited": "Code request limit reached. Wait before requesting another code.",
+            "email_budget_exhausted": "VRITAN’s email quota has been reached. Try again after it resets.",
+            "quota_unavailable": "VRITAN could not check email limits. Try again later.",
+            "policy_unavailable": "VRITAN could not check the email policy. Try again later.",
+        }.get(self.code, "We could not send an email. Try again later or contact support.")
+
+
+def _smtp_config() -> dict:
+    host = os.getenv("SMTP_HOST") or os.getenv("SMTP_SERVER") or "smtp.gmail.com"
+    try:
+        port = int(os.getenv("SMTP_PORT") or "587")
+    except ValueError:
+        port = 0
+    username = os.getenv("SMTP_EMAIL") or os.getenv("SMTP_USERNAME") or ""
+    password = os.getenv("SMTP_PASSWORD") or ""
+    from_email = os.getenv("FROM_EMAIL") or username
+    mailtrap_inbox = os.getenv("MAILTRAP_SANDBOX_ID", "").strip()
+    mailtrap_token = os.getenv("MAILTRAP_SANDBOX_TOKEN", "").strip()
+    return {
+        "host": host,
+        "port": port,
+        "username": username,
+        "password": password,
+        "from_email": from_email,
+        "mailtrap_inbox": mailtrap_inbox,
+        "mailtrap_token": mailtrap_token,
+    }
+
+
+def _is_compromised_password(password: str) -> bool:
+    if not password:
         return False
-    
-    print(f"EMAIL PREPARED - Sending to {to_email}")
-    print(f"Subject: {subject}")
-    
+    digest = hashlib.sha256(password.encode("utf-8")).hexdigest()
+    return digest in _COMPROMISED_CREDENTIAL_SHA256
+
+
+def _is_synthetic_email(email: str) -> bool:
+    addr = (email or "").strip().lower()
+    if "@" not in addr:
+        return True
+    return _blocked_domain(addr.rsplit("@", 1)[1].rstrip("."))
+
+
+def _blocked_domain(domain: str) -> bool:
+    if "." not in domain or domain.endswith((".invalid", ".test", ".internal", ".example", ".localhost", ".local", ".onion", ".lan")):
+        return True
+    blocked = _BLOCKED_SYNTHETIC_DOMAINS | {
+        value.rstrip(".").lower() for value in configured_values("EMAIL_BLOCKED_DOMAINS")
+    }
+    return any(domain == entry or domain.endswith("." + entry) for entry in blocked)
+
+
+def _recipient_usage_map(conn, today) -> dict[str, int]:
+    rows = conn.execute(
+        text("SELECT provider, used FROM vritan_provider_usage WHERE period = :today AND provider LIKE 'er:%'"),
+        {"today": today},
+    ).fetchall()
+    return {str(provider): int(used or 0) for provider, used in rows}
+
+
+def list_allowed_recipients(*, include_quota: bool = False) -> list[dict]:
+    items: list[dict] = []
+    environment = {
+        recipient[0] for value in configured_values("STAGING_ALLOWED_EMAIL_RECIPIENTS")
+        if (recipient := _recipient(value)) is not None
+    }
+    seen = set(environment)
+    usage_by_bucket: dict[str, int] = {}
+    recipient_limit = 6
+    try:
+        ensure_provider_tables()
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text("SELECT email, label, added_by, created_at FROM vritan_allowed_test_recipients "
+                     "WHERE added_by IS NULL OR added_by <> 'staging_seed' ORDER BY created_at DESC")
+            ).fetchall()
+            if include_quota:
+                recipient_limit = _email_policy(conn)["recipient_daily_limit"]
+                usage_by_bucket = _recipient_usage_map(conn, datetime.now(timezone.utc).date())
+        for em, label, added_by, created_at in rows:
+            low = (em or "").strip().lower()
+            if not low or low in seen or _recipient(low) is None:
+                continue
+            seen.add(low)
+            items.append({
+                "email": low,
+                "label": label or "",
+                "added_by": added_by or "admin",
+                "source": "database",
+                "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else str(created_at or ""),
+            })
+    except SQLAlchemyError:
+        pass
+    for address in sorted(environment):
+        items.append({"email": address, "label": "Environment allowlist", "added_by": "env_config", "source": "environment", "created_at": ""})
+    if include_quota:
+        for item in items:
+            parsed = _recipient(item["email"])
+            if parsed is None:
+                continue
+            bucket = _recipient_quota_bucket(*parsed)
+            used = usage_by_bucket.get(bucket, 0)
+            item["quota"] = {
+                "used": used,
+                "limit": recipient_limit,
+                "remaining": max(0, recipient_limit - used),
+            }
+    return items
+
+
+def add_allowed_recipient(email: str, *, label: Optional[str] = None, added_by: str = "admin") -> bool:
+    try:
+        addr = validate_email(email.strip(), check_deliverability=False).normalized.lower()
+    except EmailNotValidError:
+        raise ValueError("Enter a valid email address") from None
+    if _is_synthetic_email(addr):
+        raise ValueError("Only real non-synthetic email addresses can be authorized for test delivery")
+    if not ensure_provider_tables():
+        return False
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with engine.begin() as conn:
+        sql = _upsert_sql(
+            conn.dialect.name,
+            "vritan_allowed_test_recipients",
+            ["email"],
+            ["email", "label", "added_by", "created_at"],
+            ["label", "added_by"],
+        )
+        conn.execute(text(sql), {
+            "email": addr,
+            "label": (label or "Authorized test recipient")[:255],
+            "added_by": (added_by or "admin")[:255],
+            "created_at": now,
+        })
+        stored = conn.execute(text("SELECT email FROM vritan_allowed_test_recipients WHERE email = :email"),
+                              {"email": addr}).scalar_one()
+        if stored.lower() != addr:
+            raise ValueError("This address conflicts with an existing authorization.")
+    return True
+
+
+def remove_allowed_recipient(email: str) -> bool:
+    addr = (email or "").strip().lower()
+    with _connect_policy() as conn, conn.begin():
+        stored = conn.execute(text("SELECT email FROM vritan_allowed_test_recipients WHERE email = :email"),
+                              {"email": addr}).scalar_one_or_none()
+        if stored is None or stored.lower() != addr:
+            return False
+        res = conn.execute(text("DELETE FROM vritan_allowed_test_recipients WHERE email = :em"), {"em": addr})
+        return res.rowcount > 0
+
+
+def _email_policy(conn) -> dict:
+    production = app_environment() == "production"
+    locked = (os.getenv("EMAIL_POLICY_MODE", "").strip().lower() == "strict"
+              or (app_environment() == "test" and not full_staging_enabled()))
+    modes = ["strict"] if locked else ["strict", "domains"]
+    if not locked:
+        modes.append("production" if production else "pilot")
+    default_mode = "production" if production and not locked else "strict"
+    maximum = 10000 if production else 25
+    row = conn.execute(text(
+        "SELECT policy_value, updated_by FROM vritan_staging_policies WHERE policy_key = 'email_delivery'"
+    )).first()
+    configured = json.loads(row[0]) if row else {}
+    mode = configured.get("mode", default_mode)
+    expires = configured.get("pilot_until") if mode == "pilot" else None
+    if mode not in modes or (mode == "pilot" and (
+        not expires or datetime.fromisoformat(expires) <= datetime.now(timezone.utc)
+    )):
+        mode, expires = "strict", None
+    return {
+        "mode": mode,
+        "allowed_modes": modes,
+        "pilot_until": expires,
+        "daily_limit": min(maximum, max(1, configured.get("daily_limit", 200 if production else DAILY_LIMITS["email"]))),
+        "max_daily_limit": maximum,
+        "recipient_daily_limit": 6,
+        "updated_by": row[1] if row else None,
+    }
+
+
+def _connect_policy():
+    if not ensure_provider_tables():
+        raise RuntimeError("Email policy storage unavailable")
+    return engine.connect()
+
+
+def get_email_policy() -> dict:
+    with _connect_policy() as conn:
+        return _email_policy(conn)
+
+
+def set_email_policy(mode: str, daily_limit: int, pilot_hours: int | None, *, updated_by: str) -> dict:
+    now = datetime.now(timezone.utc)
+    with _connect_policy() as conn, conn.begin():
+        current = _email_policy(conn)
+        if mode not in current["allowed_modes"]:
+            raise ValueError("That email mode is unavailable in this environment.")
+        if not 1 <= daily_limit <= current["max_daily_limit"]:
+            raise ValueError("Daily limit is outside the allowed range.")
+        if mode == "pilot" and (pilot_hours is None or not 1 <= pilot_hours <= 168):
+            raise ValueError("Choose a pilot duration from 1 to 168 hours.")
+        value = {"mode": mode, "daily_limit": daily_limit}
+        if mode == "pilot":
+            value["pilot_until"] = (now + timedelta(hours=pilot_hours)).isoformat()
+        sql = _upsert_sql(
+            conn.dialect.name, "vritan_staging_policies", ["policy_key"],
+            ["policy_key", "policy_value", "updated_by", "updated_at"],
+            ["policy_value", "updated_by", "updated_at"],
+        )
+        conn.execute(text(sql), {"policy_key": "email_delivery", "policy_value": json.dumps(value),
+                                 "updated_by": updated_by, "updated_at": now.replace(tzinfo=None)})
+        return _email_policy(conn)
+
+
+def _approved_domain(value: str) -> str:
+    try:
+        domain = validate_email("policy@" + value.strip(), check_deliverability=False).ascii_domain
+    except EmailNotValidError:
+        raise ValueError("Enter one exact email domain, without a wildcard or mailbox.") from None
+    if _blocked_domain(domain):
+        raise ValueError("Use a real, non-reserved email domain.")
+    return domain
+
+
+def list_allowed_domains() -> list[str]:
+    with _connect_policy() as conn:
+        return list(conn.execute(text("SELECT domain FROM vritan_allowed_email_domains ORDER BY domain")).scalars())
+
+
+def add_allowed_domain(domain: str, *, added_by: str) -> None:
+    domain = _approved_domain(domain)
+    with _connect_policy() as conn, conn.begin():
+        sql = _upsert_sql(conn.dialect.name, "vritan_allowed_email_domains", ["domain"],
+                          ["domain", "added_by", "created_at"], [])
+        conn.execute(text(sql), {"domain": domain, "added_by": added_by,
+                                 "created_at": datetime.now(timezone.utc).replace(tzinfo=None)})
+
+
+def remove_allowed_domain(domain: str) -> bool:
+    # Permit removal of a previously approved domain even if it is now blocked.
+    with _connect_policy() as conn, conn.begin():
+        return bool(conn.execute(text("DELETE FROM vritan_allowed_email_domains WHERE domain = :domain"),
+                                 {"domain": domain.strip().lower()}).rowcount)
+
+
+def _recipient(to_email: str):
+    try:
+        parsed = validate_email((to_email or "").strip(), check_deliverability=False)
+    except EmailNotValidError:
+        return None
+    if _blocked_domain(parsed.ascii_domain):
+        return None
+    return parsed.normalized.lower(), parsed.ascii_domain
+
+
+def _authorized(conn, addr: str, domain: str, mode: str, registration: bool) -> bool:
+    if mode == "production":
+        return True
+    if any(_recipient(value) == (addr, domain) for value in configured_values("STAGING_ALLOWED_EMAIL_RECIPIENTS")):
+        return True
+    exact_recipient = conn.execute(text(
+        "SELECT email FROM vritan_allowed_test_recipients WHERE email = :address "
+        "AND (added_by IS NULL OR added_by <> 'staging_seed')"
+    ), {"address": addr}).scalar_one_or_none()
+    if exact_recipient and exact_recipient.lower() == addr:
+        return True
+    if mode in {"domains", "pilot"} and conn.execute(text(
+        "SELECT 1 FROM vritan_allowed_email_domains WHERE domain = :domain"
+    ), {"domain": domain}).first():
+        return True
+    if mode != "pilot":
+        return False
+    if registration:
+        # Callers mark only verification requests issued by a persisted registration workflow.
+        return True
+    # Continue transactional mail to verifiably registered addresses during the pilot.
+    addresses = conn.execute(text(
+        "SELECT email FROM users WHERE LOWER(email) = :address AND verification_status IN "
+        "('PENDING_ADMIN_APPROVAL', 'APPROVED', 'REJECTED', 'SUSPENDED') UNION ALL "
+        "SELECT admin_email FROM branches WHERE LOWER(admin_email) = :address AND email_verified = TRUE"
+    ), {"address": addr}).scalars()
+    return any(address.lower() == addr for address in addresses)
+
+
+def is_recipient_authorized(to_email: str) -> bool:
+    recipient = _recipient(to_email)
+    if recipient is None:
+        return False
+    try:
+        with _connect_policy() as conn:
+            return _authorized(conn, *recipient, _email_policy(conn)["mode"], False)
+    except (SQLAlchemyError, RuntimeError, ValueError):
+        return False
+
+
+def _recipient_quota_bucket(addr: str, domain: str) -> str:
+    from security import JWT_SECRET_KEY
+
+    # Gmail plus aliases, dots and googlemail.com share a mailbox quota.
+    if domain in {"gmail.com", "googlemail.com"}:
+        local = addr.rsplit("@", 1)[0].split("+", 1)[0].replace(".", "")
+        addr = local + "@gmail.com"
+    digest = hmac.new(JWT_SECRET_KEY.encode(), ("email-quota:" + addr).encode(), hashlib.sha256).hexdigest()
+    return "er:" + digest[:20]
+
+
+def get_recipient_email_quota(to_email: str, *, policy: dict | None = None) -> dict | None:
+    parsed = _recipient(to_email)
+    if parsed is None:
+        return None
+    bucket = _recipient_quota_bucket(*parsed)
+    today = datetime.now(timezone.utc).date()
+    resolved_policy = policy or get_email_policy()
+    limit = resolved_policy["recipient_daily_limit"]
+    used = 0
+    try:
+        with _connect_policy() as conn:
+            row = conn.execute(
+                text("SELECT used FROM vritan_provider_usage WHERE provider = :provider AND period = :today"),
+                {"provider": bucket, "today": today},
+            ).scalar_one_or_none()
+            used = int(row or 0)
+    except (SQLAlchemyError, RuntimeError):
+        used = 0
+    return {"used": used, "limit": limit, "remaining": max(0, limit - used)}
+
+
+def get_domain_statuses(domains: list[str] | None = None, policy: dict | None = None) -> list[dict]:
+    resolved_policy = policy or get_email_policy()
+    mode = resolved_policy["mode"]
+    domain_list = domains if domains is not None else list_allowed_domains()
+    active = mode in {"domains", "pilot", "production"}
+    if mode == "strict":
+        reason = "Inactive while Individual allowlist (strict) mode is active."
+    elif mode == "production":
+        reason = "Active (all real non-blocked domains are permitted in Production mode)."
+    else:
+        reason = "Active under current delivery mode."
+    return [{"domain": d, "active": active, "status_reason": reason} for d in domain_list]
+
+
+def validate_email_delivery_policy(to_email: str) -> dict:
+    from services.provider_budget import get_provider_usage_summary
+
+    raw = (to_email or "").strip()
+    policy = get_email_policy()
+    global_quota = get_provider_usage_summary()["email"]
+    smtp = get_smtp_status()
+
+    try:
+        parsed = validate_email(raw, check_deliverability=False)
+        addr = parsed.normalized.lower()
+        domain = parsed.ascii_domain
+    except EmailNotValidError:
+        return {
+            "email": raw,
+            "valid": False,
+            "blocked_domain": False,
+            "domain": None,
+            "mode": policy["mode"],
+            "authorized_for_otp": False,
+            "authorized_for_transactional": False,
+            "can_deliver_otp": False,
+            "reason": "Enter a valid email address.",
+            "match": None,
+            "domain_authorized": False,
+            "domain_active": False,
+            "global_quota": global_quota,
+            "recipient_quota": None,
+            "smtp": {"available": smtp["available"], "transport": smtp["transport"], "reason": smtp.get("reason")},
+        }
+
+    if _blocked_domain(domain):
+        return {
+            "email": addr,
+            "valid": False,
+            "blocked_domain": True,
+            "domain": domain,
+            "mode": policy["mode"],
+            "authorized_for_otp": False,
+            "authorized_for_transactional": False,
+            "can_deliver_otp": False,
+            "reason": "Synthetic, reserved, or blocked domains cannot receive mail.",
+            "match": "blocked_domain",
+            "domain_authorized": False,
+            "domain_active": False,
+            "global_quota": global_quota,
+            "recipient_quota": None,
+            "smtp": {"available": smtp["available"], "transport": smtp["transport"], "reason": smtp.get("reason")},
+        }
+
+    mode = policy["mode"]
+    with _connect_policy() as conn:
+        env_match = any(_recipient(value) == (addr, domain) for value in configured_values("STAGING_ALLOWED_EMAIL_RECIPIENTS"))
+        db_row = conn.execute(text(
+            "SELECT email FROM vritan_allowed_test_recipients WHERE email = :address "
+            "AND (added_by IS NULL OR added_by <> 'staging_seed')"
+        ), {"address": addr}).scalar_one_or_none()
+        db_match = bool(db_row and db_row.lower() == addr)
+        domain_listed = bool(conn.execute(
+            text("SELECT 1 FROM vritan_allowed_email_domains WHERE domain = :domain"),
+            {"domain": domain},
+        ).first())
+        auth_otp = _authorized(conn, addr, domain, mode, True)
+        auth_tx = _authorized(conn, addr, domain, mode, False)
+
+    domain_active = domain_listed and mode in {"domains", "pilot", "production"}
+    recipient_quota = get_recipient_email_quota(addr, policy=policy)
+    quota_ok = (not global_quota["quota_exhausted"]) and bool(recipient_quota and recipient_quota["remaining"] > 0)
+
+    if mode == "production":
+        match, reason = "production", "Permitted in Production delivery mode."
+    elif env_match:
+        match, reason = "environment_allowlist", "Authorized via configured environment allowlist."
+    elif db_match:
+        match, reason = "recipient_allowlist", "Authorized in the individual recipient allowlist."
+    elif domain_active:
+        match, reason = "authorized_domain", f"Authorized via active domain {domain} under {mode} mode."
+    elif mode == "pilot":
+        match = "pilot_registration" if auth_tx else "pilot_otp_only"
+        reason = (
+            "Permitted during Pilot mode for verified registrations and OTP verification."
+            if auth_tx
+            else "Permitted for registration OTP verification during Pilot mode; non-OTP transactional mail requires verification or allowlist."
+        )
+    elif domain_listed and mode == "strict":
+        match = "inactive_domain"
+        reason = f"Domain {domain} is listed, but domain-based delivery is inactive under strict mode."
+    else:
+        match = "unauthorized"
+        reason = "Not authorized under current delivery policy. Authorize the recipient or domain (with domains/pilot mode)."
+
+    if auth_otp and not quota_ok:
+        reason = f"{reason} Blocked because daily/monthly or recipient quota is exhausted."
+    elif auth_otp and not smtp["available"]:
+        reason = f"{reason} Blocked because mail transport is unavailable ({smtp.get('reason') or 'not configured'})."
+
+    return {
+        "email": addr,
+        "valid": True,
+        "blocked_domain": False,
+        "domain": domain,
+        "mode": mode,
+        "authorized_for_otp": auth_otp,
+        "authorized_for_transactional": auth_tx,
+        "can_deliver_otp": bool(auth_otp and quota_ok and smtp["available"]),
+        "reason": reason,
+        "match": match,
+        "domain_authorized": domain_listed,
+        "domain_active": domain_active,
+        "global_quota": global_quota,
+        "recipient_quota": recipient_quota,
+        "smtp": {"available": smtp["available"], "transport": smtp["transport"], "reason": smtp.get("reason")},
+    }
+
+
+def _reserve_email(addr: str, domain: str, policy: dict) -> EmailDelivery:
+    now = datetime.now(timezone.utc)
+    today = now.date()
+    recipient_key = _recipient_quota_bucket(addr, domain)
+    buckets = [("email", today, policy["daily_limit"])]
+    if app_environment() != "production":
+        buckets.append(("email_month", today.replace(day=1), EMAIL_MONTHLY_LIMIT))
+    buckets.append((recipient_key, today, policy["recipient_daily_limit"]))
+    exhausted = reserve_provider_usage(buckets)
+    if exhausted == "quota_unavailable":
+        return EmailDelivery(exhausted)
+    if exhausted:
+        reset = today + timedelta(days=1)
+        if exhausted == "email_month":
+            reset = (today.replace(day=28) + timedelta(days=4)).replace(day=1)
+        retry = int((datetime.combine(reset, datetime.min.time(), tzinfo=timezone.utc) - now).total_seconds()) + 1
+        return EmailDelivery("recipient_rate_limited" if exhausted == recipient_key else "email_budget_exhausted", retry)
+    return EmailDelivery()
+
+
+def get_smtp_status() -> dict:
+    cfg = _smtp_config()
+    compromised = _is_compromised_password(cfg["password"])
+    smtp_ready = bool(cfg["username"] and cfg["password"] and not compromised and 1 <= cfg["port"] <= 65535)
+    sandbox_ready = bool(cfg["mailtrap_inbox"].isascii() and cfg["mailtrap_inbox"].isdecimal()
+                         and cfg["mailtrap_token"] and cfg["from_email"] and app_environment() != "production")
+    transport = os.getenv("EMAIL_TRANSPORT", "").strip().lower()
+    if not transport:
+        transport = "mailtrap_sandbox" if not cfg["password"] and sandbox_ready else "smtp"
+    info = {"transport": transport, "compromised_blocked": compromised}
+    if app_environment() != "production" and os.getenv("STAGING_ENABLE_EMAIL") == "0":
+        return {**info, "configured": False, "available": False, "transport": "disabled",
+                "reason": "Email delivery disabled by STAGING_ENABLE_EMAIL=0"}
+    if transport == "mailtrap_sandbox":
+        return {**info, "configured": sandbox_ready, "available": sandbox_ready,
+                "reason": None if sandbox_ready else "Mailtrap Sandbox unavailable"}
+    if transport != "smtp":
+        return {**info, "configured": False, "available": False, "reason": "Unsupported email transport"}
+    reason = None
+    if compromised:
+        reason = "Historically exposed SMTP credential rejected"
+    elif not smtp_ready:
+        reason = "SMTP credentials or port not configured"
+    return {**info, "configured": smtp_ready, "available": smtp_ready,
+            "host": cfg["host"], "port": cfg["port"], "reason": reason}
+
+
+@contextmanager
+def _smtp_connection(cfg, timeout):
+    context = ssl.create_default_context()
+    port = cfg["port"]
+    if port == 465:
+        server = smtplib.SMTP_SSL(host=cfg["host"], port=port, timeout=timeout, context=context)
+    else:
+        server = smtplib.SMTP(host=cfg["host"], port=port, timeout=timeout)
+    try:
+        server.ehlo()
+        if port != 465:
+            server.starttls(context=context)
+            server.ehlo()
+        server.login(cfg["username"], cfg["password"])
+        yield server
+    finally:
+        try:
+            server.quit()
+        except (smtplib.SMTPException, OSError):
+            server.close()
+
+
+def _smtp_failure(exc):
+    if isinstance(exc, smtplib.SMTPAuthenticationError):
+        return "authentication_failed"
+    if isinstance(exc, (smtplib.SMTPConnectError, smtplib.SMTPServerDisconnected)):
+        return "network_failure"
+    if isinstance(exc, (smtplib.SMTPRecipientsRefused, smtplib.SMTPResponseException)):
+        return "provider_rejection"
+    if isinstance(exc, OSError) and not isinstance(exc, smtplib.SMTPException):
+        return "network_failure"
+    return "smtp_protocol_failure"
+
+
+def _delivery_event(status, operation, error=""):
+    if status != "success":
+        logger.warning("Mail operation=%s status=%s reason=%s", operation, status, error)
+    record_integration_event("smtp", status, operation=operation, error=error)
+
+
+def test_smtp_connection() -> dict:
+    """Check SMTP credentials without sending email."""
+    info = get_smtp_status()
+    if not info["available"]:
+        _delivery_event("unavailable", "health_check", info["reason"])
+        return {"ok": False, **info}
+    if info["transport"] == "mailtrap_sandbox":
+        return {"ok": True, **info, "message": "Mailtrap Sandbox configured (capture only)"}
+    try:
+        with _smtp_connection(_smtp_config(), timeout=10):
+            pass
+    except (smtplib.SMTPException, OSError) as exc:
+        reason = _smtp_failure(exc)
+        _delivery_event("error", "smtp_handshake_login", reason)
+        return {"ok": False, **info, "available": False, "reason": reason}
+    _delivery_event("success", "smtp_handshake_login")
+    return {"ok": True, **info, "message": "SMTP authenticated over TLS"}
+
+
+def _send_email(to_email: str, subject: str, html_content: str, *, require_delivery: bool = False,
+                registration: bool = False, test_probe: bool = False,
+                plain_text: str | None = None, message_id: str | None = None) -> EmailDelivery:
+    """Send live mail over TLS or capture staging mail in the configured sandbox."""
+    recipient = _recipient(to_email)
+    if recipient is None:
+        _delivery_event("blocked", "send_email", "reserved_recipient")
+        return EmailDelivery("reserved_recipient")
+    to_email, domain = recipient
+    try:
+        with _connect_policy() as conn:
+            policy = _email_policy(conn)
+            authorized = _authorized(conn, to_email, domain, "strict" if test_probe else policy["mode"], registration)
+    except (SQLAlchemyError, RuntimeError, ValueError):
+        _delivery_event("unavailable", "send_email", "policy_unavailable")
+        return EmailDelivery("policy_unavailable")
+    if not authorized:
+        _delivery_event("blocked", "send_email", "unauthorized_recipient")
+        return EmailDelivery("unauthorized_recipient")
+    # An isolated offline fixture cannot submit to a provider even if mail settings are inherited.
+    if app_environment() == "test" and os.getenv("VRITAN_MANUAL_SQLITE") and not full_staging_enabled():
+        return EmailDelivery("transport_unavailable")
+    info = get_smtp_status()
+    if not info["available"]:
+        _delivery_event("unavailable", "send_email", info["reason"])
+        return EmailDelivery("transport_unavailable")
+    if require_delivery and info["transport"] != "smtp":
+        _delivery_event("unavailable", "send_email", "live_smtp_required")
+        return EmailDelivery("transport_unavailable")
+    reservation = _reserve_email(to_email, domain, policy)
+    if not reservation:
+        _delivery_event("quota_exhausted" if reservation.retry_after else "unavailable", "send_email", reservation.code)
+        return reservation
+    cfg = _smtp_config()
+    if info["transport"] == "mailtrap_sandbox":
+        try:
+            result = requests.post(
+                f"https://sandbox.api.mailtrap.io/api/send/{cfg['mailtrap_inbox']}",
+                headers={"Authorization": f"Bearer {cfg['mailtrap_token']}"},
+                allow_redirects=False,
+                timeout=(3, 8),
+                json={"from": {"email": cfg["from_email"]}, "to": [{"email": to_email}],
+                      "subject": subject, "html": html_content, **({"text": plain_text} if plain_text else {})},
+            )
+            ok = result.ok and result.json().get("success") is True
+            reason = "authentication_failed" if result.status_code in {401, 403} else "provider_rejection"
+        except requests.RequestException:
+            ok, reason = False, "network_failure"
+        except ValueError:
+            ok, reason = False, "provider_rejection"
+        _delivery_event("success" if ok else "error", "mailtrap_capture", "" if ok else reason)
+        return EmailDelivery("captured" if ok else reason)
+
+    submitting = False
     try:
         msg = MIMEMultipart("alternative")
         msg["Subject"] = subject
-        msg["From"] = FROM_EMAIL
+        msg["From"] = cfg["from_email"]
         msg["To"] = to_email
-        
-        html_part = MIMEText(html_content, "html")
-        msg.attach(html_part)
-        
-        timeout_seconds = 15
-        print(f"EMAIL SENDING - Connecting to server '{SMTP_SERVER}' on port {SMTP_PORT} (timeout={timeout_seconds}s)")
-        
-        # Explicit smtplib.SMTP initialization with socket timeout
-        server = smtplib.SMTP(host=SMTP_SERVER, port=int(SMTP_PORT), timeout=timeout_seconds)
-        
-        try:
-            print("EMAIL SENDING - Connection established, sending EHLO")
-            ehlo_resp = server.ehlo()
-            print(f"EMAIL SENDING - EHLO response: {ehlo_resp}")
-            
-            print("EMAIL SENDING - Starting TLS / STARTTLS")
-            starttls_resp = server.starttls()
-            print(f"EMAIL SENDING - STARTTLS response: {starttls_resp}")
-            
-            print("EMAIL SENDING - Sending EHLO post-TLS")
-            ehlo_post_resp = server.ehlo()
-            print(f"EMAIL SENDING - Post-TLS EHLO response: {ehlo_post_resp}")
-            
-            print(f"EMAIL SENDING - Authenticating as user '{SMTP_USERNAME}'")
-            login_resp = server.login(SMTP_USERNAME, SMTP_PASSWORD)
-            print(f"EMAIL SENDING - LOGIN response: {login_resp}")
-            
-            print("EMAIL SENDING - Dispatching message body via send_message")
-            send_resp = server.send_message(msg)
-            print(f"EMAIL SENDING - Send message response: {send_resp}")
-            
-            print(f"EMAIL SENT - Successfully sent to {to_email}")
-            return True
-        finally:
-            try:
-                print("EMAIL SENDING - Terminating SMTP connection session")
-                server.quit()
-            except Exception as quit_err:
-                print(f"EMAIL WARNING - Error during SMTP server quit execution: {quit_err}")
-                
-    except smtplib.SMTPAuthenticationError as e:
-        print(f"EMAIL FAILED - SMTP Authentication Error: {e}")
-        print("Please check your SMTP_USERNAME and SMTP_PASSWORD")
-        return False
-    except smtplib.SMTPException as e:
-        print(f"EMAIL FAILED - SMTP Error: {e}")
-        return False
-    except Exception as e:
-        print(f"EMAIL FAILED - Connection unexpected error: {e}")
-        return False
+        if message_id:
+            msg["Message-ID"] = message_id
+        if plain_text:
+            msg.attach(MIMEText(plain_text, "plain", "utf-8"))
+        msg.attach(MIMEText(html_content, "html"))
+        with _smtp_connection(cfg, timeout=10) as server:
+            submitting = True
+            refused = server.send_message(msg, from_addr=cfg["from_email"], to_addrs=[to_email])
+    except (smtplib.SMTPException, OSError, ValueError) as exc:
+        reason = _smtp_failure(exc)
+        retryable = not submitting and reason == "network_failure"
+        if isinstance(exc, smtplib.SMTPRecipientsRefused):
+            retryable = bool(exc.recipients) and all(400 <= item[0] < 500 for item in exc.recipients.values())
+        elif isinstance(exc, smtplib.SMTPResponseException) and reason == "provider_rejection":
+            retryable = 400 <= exc.smtp_code < 500
+        elif submitting and reason in {"network_failure", "smtp_protocol_failure"}:
+            reason = "smtp_outcome_unknown"
+            retryable = False
+        _delivery_event("error", "smtp_send", reason)
+        return EmailDelivery(reason, retryable=retryable)
+    if refused:
+        _delivery_event("error", "smtp_send", "provider_rejection")
+        return EmailDelivery("provider_rejection", retryable=all(400 <= item[0] < 500 for item in refused.values()))
+    _delivery_event("success", "smtp_send")
+    return EmailDelivery()
 
 
 def send_doctor_verification_request_to_admin(
@@ -107,7 +730,13 @@ def send_doctor_verification_request_to_admin(
     hospital: str,
     specialization: Optional[str] = None,
     years_of_experience: Optional[int] = None,
-) -> bool:
+) -> EmailDelivery:
+    recipient = (os.getenv("ADMIN_EMAIL") or "").strip()
+    if not recipient:
+        if app_environment() == "production":
+            _delivery_event("unavailable", "registration_notification", "admin_recipient_unconfigured")
+            return EmailDelivery("transport_unavailable")
+        recipient = "medilockeradmin@gmail.com"
     """Send email to admin about new doctor verification request."""
     
     subject = "Doctor Verification Request - Vritan"
@@ -157,13 +786,13 @@ def send_doctor_verification_request_to_admin(
     </html>
     """
     
-    return _send_email(ADMIN_EMAIL, subject, html_content)
+    return _send_email(recipient, subject, html_content)
 
 
 def send_doctor_approval_email(
     doctor_email: str,
     doctor_name: str,
-) -> bool:
+) -> EmailDelivery:
     """Send approval email to doctor."""
     
     subject = "Your Vritan Account Has Been Approved"
@@ -195,7 +824,7 @@ def send_doctor_approval_email(
 def send_doctor_rejection_email(
     doctor_email: str,
     doctor_name: str,
-) -> bool:
+) -> EmailDelivery:
     """Send rejection email to doctor."""
     
     subject = "Your Vritan Account Registration Status"
@@ -225,7 +854,7 @@ def send_prescription_notification_email(
     doctor_name: str,
     diagnosis: str,
     prescription_id: str,
-) -> bool:
+) -> EmailDelivery:
     """Send email to patient about a new digital prescription."""
     subject = "New Prescription Created - Vritan"
     
@@ -247,27 +876,40 @@ def send_prescription_notification_email(
     return _send_email(patient_email, subject, html_content)
 
 
-def send_otp_email(to_email: str, otp: str) -> bool:
-    """Send the 6-digit verification code to the stakeholder's email."""
-    subject = "Your Vritan verification code"
+_OTP_ROLE_LABELS = {
+    "doctor": "Doctor Registration",
+    "hospital_admin": "Hospital Registration",
+    "branch_admin": "Branch Registration",
+    "pharmacist": "Pharmacy Registration",
+    "lab_tech": "Laboratory Registration",
+    "government_authority": "Government Authority Registration",
+}
+
+
+def send_otp_email(to_email: str, otp: str, role: Optional[str] = None) -> EmailDelivery:
+    """Send the 6-digit verification code scoped to the stakeholder's application role."""
+    role_label = _OTP_ROLE_LABELS.get((role or "").strip().lower())
+    subject = f"Your Vritan verification code ({role_label})" if role_label else "Your Vritan verification code"
     # Plain text representation of the required email format:
     # Your Vritan verification code
     # XXXXXX
     # Expires in 10 minutes.
-    
+    purpose_html = f'<p style="font-size: 13px; color: #475569; margin: 0 0 8px;">Application: <strong>{escape(role_label)}</strong></p>' if role_label else ""
+
     html_content = f"""
     <html>
     <body style="font-family: sans-serif; padding: 20px; color: #333;">
         <p>Your Vritan verification code</p>
+        {purpose_html}
         <p style="font-size: 24px; font-weight: bold; font-family: monospace; letter-spacing: 2px; color: #059669; margin: 15px 0;">{otp}</p>
         <p>Expires in 10 minutes.</p>
     </body>
     </html>
     """
-    return _send_email(to_email, subject, html_content)
+    return _send_email(to_email, subject, html_content, require_delivery=True, registration=True)
 
 
-def send_approval_email(to_email: str) -> bool:
+def send_approval_email(to_email: str) -> EmailDelivery:
     """Send approval email when stakeholder registration is approved."""
     subject = "Your Vritan Account Has Been Approved"
     _frontend = os.getenv("FRONTEND_URL", "http://localhost:5173")
@@ -284,7 +926,18 @@ def send_approval_email(to_email: str) -> bool:
     return _send_email(to_email, subject, html_content)
 
 
-def send_rejection_email(to_email: str, reason: str) -> bool:
+def send_stakeholder_status_email(to_email: str, status: str) -> EmailDelivery:
+    messages = {
+        "SUSPENDED": "Your workspace access has been suspended.",
+        "REVOKED": "Your workspace access has been revoked.",
+        "APPROVED": "Your workspace access has been reactivated.",
+        "RESUBMISSION_REQUIRED": "Your application requires corrected evidence. Sign in to your account to resubmit it.",
+    }
+    message = messages.get(status)
+    return _send_email(to_email, "Vritan workspace status", f"<p>{message}</p>") if message else EmailDelivery("status_unavailable")
+
+
+def send_rejection_email(to_email: str, reason: str) -> EmailDelivery:
     """Send rejection email when stakeholder registration is rejected."""
     subject = "Your Vritan Account Registration Status"
     html_content = f"""
@@ -300,13 +953,21 @@ def send_rejection_email(to_email: str, reason: str) -> bool:
     return _send_email(to_email, subject, html_content)
 
 
+def send_workspace_approval_email(to_email: str, role_name: str) -> EmailDelivery:
+    origin = escape(os.getenv("FRONTEND_URL", "http://localhost:5173").rstrip("/"), quote=True)
+    return _send_email(to_email, "Your VRITAN application was approved",
+                       f"<p>Your application for {escape(role_name)} was approved.</p>"
+                       f'<p><a href="{origin}/account">Sign in to your VRITAN account</a> to open the workspace.</p>',
+                       require_delivery=True)
+
+
 def send_hospital_approval_email(
     to_email: str,
     org_name: str,
     admin_name: str,
     vritan_id: str,
     setup_link: str,
-) -> bool:
+) -> EmailDelivery:
     """Send branded approval email to hospital admin with Vritan ID and password setup link."""
     subject = f"🎉 Congratulations! {org_name} has been approved on Vritan"
     year = __import__('datetime').datetime.now().year
@@ -419,7 +1080,7 @@ def send_hospital_approval_email(
 </body>
 </html>
 """
-    return _send_email(to_email, subject, html_content)
+    return _send_email(to_email, subject, html_content, require_delivery=True)
 
 
 def send_member_invitation_email(
@@ -431,7 +1092,9 @@ def send_member_invitation_email(
     designation: str,
     role: str,
     invite_link: str,
-) -> bool:
+    employment_type: str = "",
+    custom_message: str = "",
+) -> EmailDelivery:
     """Send branded email to invited staff member with details of organization and registration link."""
     role_title = str(role or "").replace("_", " ").title()
     subject = f"🏥 Invitation to join {org_name} on Vritan as a {role_title}"
@@ -448,13 +1111,36 @@ def send_member_invitation_email(
               </tr>
         """
 
+    from html import escape
     designation_html = ""
     if designation:
         designation_html = f"""
               <tr>
-                <td style="padding:16px 20px;font-size:14px;">
+                <td style="padding:16px 20px;border-bottom:1px solid #e2e8f0;font-size:14px;">
                   <strong style="color:#64748b;display:block;font-size:11px;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:2px;">Designation</strong>
-                  <span style="color:#0f172a;font-weight:700;">{designation}</span>
+                  <span style="color:#0f172a;font-weight:700;">{escape(str(designation))}</span>
+                </td>
+              </tr>
+        """
+
+    emp_type_html = ""
+    if employment_type:
+        emp_type_html = f"""
+              <tr>
+                <td style="padding:16px 20px;border-bottom:1px solid #e2e8f0;font-size:14px;">
+                  <strong style="color:#64748b;display:block;font-size:11px;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:2px;">Employment Type</strong>
+                  <span style="color:#0f172a;font-weight:700;">{escape(str(employment_type))}</span>
+                </td>
+              </tr>
+        """
+
+    custom_msg_html = ""
+    if custom_message:
+        custom_msg_html = f"""
+              <tr>
+                <td style="padding:16px 20px;font-size:14px;">
+                  <strong style="color:#64748b;display:block;font-size:11px;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:2px;">Invitation Message</strong>
+                  <span style="color:#0f172a;">{escape(str(custom_message))}</span>
                 </td>
               </tr>
         """
@@ -514,6 +1200,8 @@ def send_member_invitation_email(
               </tr>
               {dept_html}
               {designation_html}
+              {emp_type_html}
+              {custom_msg_html}
             </table>
           </td>
         </tr>
@@ -530,7 +1218,7 @@ def send_member_invitation_email(
         <tr>
           <td style="padding:0 48px 40px;">
             <div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:16px;font-size:13px;color:#1e3a8a;line-height:1.5;">
-              ℹ️ **Note:** Completing registration through this secure link will automatically associate your account with <strong>{org_name}</strong> and bypass extra email verification steps.
+              ℹ️ **Note:** Opening this link does not grant access automatically. You must sign in with your verified invited email account (or complete credential verification if registering) and explicitly accept the affiliation.
             </div>
           </td>
         </tr>
@@ -557,7 +1245,7 @@ def send_member_affiliation_notification_email(
     member_name: str,
     org_name: str,
     role: str,
-) -> bool:
+) -> EmailDelivery:
     """Send branded email to staff member notifying them about instant affiliation."""
     role_title = str(role or "").replace("_", " ").title()
     subject = f"🏥 You have been affiliated with {org_name} on Vritan as a {role_title}"
@@ -619,4 +1307,90 @@ def send_member_affiliation_notification_email(
 </body>
 </html>
 """
+    return _send_email(to_email, subject, html_content)
+
+
+def send_password_reset_otp_email(to_email: str, otp: str, recipient_name: str = "User") -> EmailDelivery:
+    """Send password reset OTP email."""
+    subject = "Vritan Password Reset Verification Code"
+    html_content = f"""
+    <html>
+    <body style="font-family: Arial, sans-serif; color: #1e293b; background: #f8fafc; padding: 24px;">
+      <div style="max-width: 540px; margin: 0 auto; background: #ffffff; border-radius: 12px; padding: 32px; border: 1px solid #e2e8f0;">
+        <h2 style="margin-top: 0; color: #0f172a;">Password Reset Verification</h2>
+        <p>Hello {recipient_name},</p>
+        <p>Use the verification code below to reset your Vritan account password. This code expires in 10 minutes.</p>
+        <div style="margin: 24px 0; padding: 16px; background: #f1f5f9; border-radius: 8px; text-align: center; font-size: 28px; font-weight: 800; letter-spacing: 6px; color: #0f172a;">
+          {otp}
+        </div>
+        <p style="font-size: 13px; color: #64748b;">If you did not request a password reset, you can safely ignore this message.</p>
+      </div>
+    </body>
+    </html>
+    """
+    return _send_email(to_email, subject, html_content, require_delivery=True)
+
+
+def send_appointment_confirmation_email(
+    to_email: str,
+    recipient_name: str,
+    appointment_uid: str,
+    doctor_name: str,
+    branch_name: str,
+    slot_display: str,
+    patient_name: str = "",
+) -> EmailDelivery:
+    """Send appointment booking confirmation email."""
+    subject = f"Appointment Confirmed ({appointment_uid}) - Vritan"
+    html_content = f"""
+    <html>
+    <body style="font-family: Arial, sans-serif; color: #1e293b; background: #f8fafc; padding: 24px;">
+      <div style="max-width: 560px; margin: 0 auto; background: #ffffff; border-radius: 12px; padding: 32px; border: 1px solid #e2e8f0;">
+        <h2 style="margin-top: 0; color: #047857;">Appointment Confirmed</h2>
+        <p>Hello {recipient_name},</p>
+        <p>Your appointment on Vritan has been confirmed with the following details:</p>
+        <table cellpadding="8" cellspacing="0" style="width: 100%; border-collapse: collapse; border: 1px solid #e2e8f0; margin: 16px 0;">
+          <tr><td style="font-weight: 600; background: #f8fafc;">Reference ID</td><td>{appointment_uid}</td></tr>
+          {"<tr><td style='font-weight: 600; background: #f8fafc;'>Patient</td><td>" + patient_name + "</td></tr>" if patient_name else ""}
+          <tr><td style="font-weight: 600; background: #f8fafc;">Doctor</td><td>{doctor_name}</td></tr>
+          <tr><td style="font-weight: 600; background: #f8fafc;">Facility / Branch</td><td>{branch_name}</td></tr>
+          <tr><td style="font-weight: 600; background: #f8fafc;">Scheduled Time</td><td>{slot_display}</td></tr>
+        </table>
+        <p style="font-size: 13px; color: #64748b;">Log in to your Vritan portal to view or manage this appointment.</p>
+      </div>
+    </body>
+    </html>
+    """
+    return _send_email(to_email, subject, html_content)
+
+
+def send_appointment_cancellation_email(
+    to_email: str,
+    recipient_name: str,
+    appointment_uid: str,
+    doctor_name: str,
+    branch_name: str,
+    slot_display: str,
+    reason: str = "",
+) -> EmailDelivery:
+    """Send appointment cancellation email."""
+    subject = f"Appointment Cancelled ({appointment_uid}) - Vritan"
+    html_content = f"""
+    <html>
+    <body style="font-family: Arial, sans-serif; color: #1e293b; background: #f8fafc; padding: 24px;">
+      <div style="max-width: 560px; margin: 0 auto; background: #ffffff; border-radius: 12px; padding: 32px; border: 1px solid #e2e8f0;">
+        <h2 style="margin-top: 0; color: #b91c1c;">Appointment Cancelled</h2>
+        <p>Hello {recipient_name},</p>
+        <p>The following appointment on Vritan has been cancelled:</p>
+        <table cellpadding="8" cellspacing="0" style="width: 100%; border-collapse: collapse; border: 1px solid #e2e8f0; margin: 16px 0;">
+          <tr><td style="font-weight: 600; background: #f8fafc;">Reference ID</td><td>{appointment_uid}</td></tr>
+          <tr><td style="font-weight: 600; background: #f8fafc;">Doctor</td><td>{doctor_name}</td></tr>
+          <tr><td style="font-weight: 600; background: #f8fafc;">Facility / Branch</td><td>{branch_name}</td></tr>
+          <tr><td style="font-weight: 600; background: #f8fafc;">Original Time</td><td>{slot_display}</td></tr>
+          {"<tr><td style='font-weight: 600; background: #f8fafc;'>Reason</td><td>" + reason + "</td></tr>" if reason else ""}
+        </table>
+      </div>
+    </body>
+    </html>
+    """
     return _send_email(to_email, subject, html_content)

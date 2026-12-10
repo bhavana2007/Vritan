@@ -1,8 +1,4 @@
-import os
-import shutil
-import uuid
 from pathlib import Path
-from typing import Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status, UploadFile, File, Form
 from sqlalchemy.orm import Session
@@ -10,13 +6,34 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Patient, Doctor, LabTechnician, User as UserModel
 from security import decode_access_token, InvalidTokenError
+from services.private_files import IMAGE_TYPES, private_file, resolve_upload, store_upload
+from services.audit_service import log_privacy_event
+from settings import hosted
 
 router = APIRouter(prefix="/profile", tags=["profile"])
+avatar_router = APIRouter(tags=["profile"])
 
-UPLOAD_DIR = Path(__file__).resolve().parents[1] / "uploads"
-PROFILE_PICS_DIR = UPLOAD_DIR / "profile_pictures"
-PROFILE_PICS_DIR.mkdir(parents=True, exist_ok=True)
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg"}
+
+
+@avatar_router.get("/uploads/profile_pictures/{filename}")
+def profile_picture(filename: str, authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
+    if hosted():
+        user = _get_current_user(authorization, db)
+        reference = f"/uploads/profile_pictures/{filename}"
+        permitted = db.query(Doctor.user_id).filter(Doctor.profile_image_url == reference, Doctor.is_verified.is_(True),
+                                                      Doctor.profile_visibility == "public").first()
+        if not permitted:
+            for profile in (Patient, Doctor, LabTechnician):
+                if db.query(profile.user_id).filter(profile.user_id == user.id, profile.profile_image_url == reference).first():
+                    permitted = True
+                    break
+        if not permitted:
+            raise HTTPException(status_code=404, detail="Profile picture not found")
+    path = resolve_upload(filename, "profile_pictures")
+    if path.suffix.lower() not in IMAGE_TYPES:
+        raise HTTPException(status_code=404, detail="Profile picture not found")
+    return private_file(path)
 
 
 def _get_current_user(authorization: str | None = Header(default=None), db: Session = Depends(get_db)) -> UserModel:
@@ -30,9 +47,19 @@ def _get_current_user(authorization: str | None = Header(default=None), db: Sess
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
-    if not user:
+    if not user or user.role != payload.get("role"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User not found")
     return user
+
+
+@router.get("/doctor/signature")
+def doctor_signature(user: UserModel = Depends(_get_current_user), db: Session = Depends(get_db)):
+    if user.role != "doctor" or not user.doctor:
+        raise HTTPException(status_code=403, detail="Doctor access required")
+    response = private_file(resolve_upload(user.doctor.signature_image_url, "signatures"))
+    log_privacy_event(db, actor_id=user.id, actor_role=user.role, resource="doctor_signature",
+                      resource_id=user.id, action="signature_read")
+    return response
 
 
 @router.post("/upload-image")
@@ -41,17 +68,9 @@ def upload_profile_image(
     user: UserModel = Depends(_get_current_user),
     db: Session = Depends(get_db)
 ):
-    ext = Path(file.filename).suffix.lower()
+    ext = Path(file.filename or "").suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Invalid file type. Only JPG and PNG allowed.")
-    
-    filename = f"{user.id}_{uuid.uuid4().hex}{ext}"
-    filepath = PROFILE_PICS_DIR / filename
-    
-    with open(filepath, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-        
-    file_url = f"/uploads/profile_pictures/{filename}"
     
     # Update the correct profile based on role
     if user.role == "patient":
@@ -63,9 +82,11 @@ def upload_profile_image(
     else:
         raise HTTPException(status_code=400, detail="Role does not support profile images")
         
-    if profile:
-        profile.profile_image_url = file_url
-        db.commit()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    file_url = store_upload(file.file, ext, "profile_pictures", limit=5 * 1024 * 1024)
+    profile.profile_image_url = file_url
+    db.commit()
         
     return {"profile_image_url": file_url}
 

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean, Float
+from sqlalchemy import JSON, Column, Integer, String, Text, DateTime, ForeignKey, Index, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 import uuid
@@ -78,3 +78,68 @@ class ResultVerification(Base, AuditMixin):
     status = Column(String(50), nullable=False, default="Verified") # Verified, Rejected
     
     order = relationship('LabOrder', back_populates='verification')
+
+
+DIAGNOSTIC_REPORT_TYPE = "ordered_diagnostic_report"
+
+
+class DiagnosticAssignment(Base):
+    """Routes a diagnostic order without assigning or altering legacy lab orders."""
+
+    __tablename__ = "diagnostic_order_assignments"
+    __table_args__ = (
+        UniqueConstraint("doctor_id", "request_id", name="uq_diagnostic_doctor_request"),
+        UniqueConstraint("report_id", name="uq_diagnostic_report"),
+        Index("ix_diagnostic_lab_order", "laboratory_id", "order_id"),
+        Index("ix_diagnostic_org_branch", "organization_id", "branch_id"),
+    )
+
+    order_id = Column(Integer, ForeignKey("lab_orders.id"), primary_key=True, autoincrement=False)
+    laboratory_id = Column(Integer, ForeignKey("laboratories.id"), nullable=False)
+    doctor_id = Column(Integer, ForeignKey("doctors.user_id"), nullable=False)
+    organization_id = Column(Integer, ForeignKey("organizations.id"), nullable=True)
+    branch_id = Column(Integer, ForeignKey("branches.id"), nullable=True)
+    request_id = Column(String(36), nullable=False)
+    request_fingerprint = Column(String(64), nullable=False)
+    report_id = Column(Integer, ForeignKey("medical_records.id"), nullable=True)
+
+    order = relationship("LabOrder")
+    laboratory = relationship("Laboratory")
+
+
+class DiagnosticResultVersion(Base):
+    __tablename__ = "diagnostic_result_versions"
+    __table_args__ = (
+        UniqueConstraint("order_id", "version", name="uq_diagnostic_result_version"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    order_id = Column(Integer, ForeignKey("diagnostic_order_assignments.order_id"), nullable=False)
+    report_id = Column(Integer, ForeignKey("medical_records.id"), nullable=False)
+    version = Column(Integer, nullable=False)
+    revision = Column(Integer, nullable=False, default=1)
+    status = Column(String(12), nullable=False, default="Draft")
+    panels = Column(JSON, nullable=False)
+    change_reason = Column(String(500), nullable=True)
+    updated_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    reviewed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    finalized_at = Column(DateTime, nullable=True)
+
+
+class BranchLaboratoryAffiliation(Base):
+    __tablename__ = "branch_laboratory_affiliations"
+    __table_args__ = (
+        UniqueConstraint("branch_id", "laboratory_id", name="uq_branch_laboratory"),
+        Index("ix_branch_laboratory_status", "laboratory_id", "status"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    branch_id = Column(Integer, ForeignKey("branches.id"), nullable=False)
+    laboratory_id = Column(Integer, ForeignKey("laboratories.id"), nullable=False)
+    status = Column(String(16), nullable=False)
+    updated_by = Column(Integer, ForeignKey("users.id"), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), onupdate=func.now(), nullable=False)
+
+
+PHASE5_TABLES = {DiagnosticResultVersion.__tablename__, BranchLaboratoryAffiliation.__tablename__}

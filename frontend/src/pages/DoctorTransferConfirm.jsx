@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { organizationApi } from '../api/organizationApi';
 import { useAuth } from '../hooks/useAuth';
@@ -8,6 +8,7 @@ import { useAuth } from '../hooks/useAuth';
 const DoctorTransferConfirm = () => {
     const [searchParams] = useSearchParams();
     const token = searchParams.get('token');
+    const organization = searchParams.get('organization');
     const navigate = useNavigate();
     const { user } = useAuth();
     
@@ -29,8 +30,7 @@ const DoctorTransferConfirm = () => {
 
         const confirmTransfer = async () => {
             try {
-                // Determine orgId from user context
-                const orgId = user.organization_vritan_id;
+                const orgId = organization || user.organization_vritan_id;
                 if (!orgId) {
                     throw new Error("Organization information not available in your profile.");
                 }
@@ -45,7 +45,7 @@ const DoctorTransferConfirm = () => {
         };
 
         confirmTransfer();
-    }, [token, user]);
+    }, [organization, token, user]);
 
     return (
         <div className="flex flex-col min-h-screen bg-slate-50 font-sans">
@@ -68,7 +68,7 @@ const DoctorTransferConfirm = () => {
                             <h2 className="text-xl font-bold text-slate-800">Transfer Confirmed!</h2>
                             <p className="text-sm text-slate-500">{message}</p>
                             <button 
-                                onClick={() => navigate('/dashboard')}
+                                onClick={() => navigate('/doctor')}
                                 className="mt-4 px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold shadow transition w-full"
                             >
                                 Go to Dashboard
@@ -86,7 +86,7 @@ const DoctorTransferConfirm = () => {
                             
                             {!user && (
                                 <button 
-                                    onClick={() => navigate('/login', { state: { returnTo: `/doctor/transfer-confirm?token=${token}` } })}
+                                    onClick={() => navigate('/login/doctor', { state: { from: `/doctor/transfer-confirm?${searchParams}` } })}
                                     className="mt-4 px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow transition w-full"
                                 >
                                     Log In to Continue
@@ -94,7 +94,7 @@ const DoctorTransferConfirm = () => {
                             )}
                             {user && (
                                 <button 
-                                    onClick={() => navigate('/dashboard')}
+                                    onClick={() => navigate('/account')}
                                     className="mt-4 px-6 py-2.5 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-xl text-sm font-bold transition w-full"
                                 >
                                     Return to Dashboard

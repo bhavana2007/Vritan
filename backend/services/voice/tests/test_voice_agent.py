@@ -73,7 +73,7 @@ def test_macro_tool_used_and_deterministic_response(voice_agent):
     response_text = asyncio.run(voice_agent.process_user_input("I need a cardiologist tomorrow"))
     
     # Assertions
-    assert "I found Dr. Smith at Apollo on 2026-08-11 at 10:00 AM" in response_text
+    assert "Dr. Smith at Apollo has an opening Tuesday, August 11 at 10:00 AM" in response_text
     assert voice_agent.state["appointment_state"] == "READY_FOR_CONFIRMATION"
     assert voice_agent.state["doctor"] == 10
     
@@ -86,10 +86,17 @@ def test_macro_tool_used_and_deterministic_response(voice_agent):
     assert voice_agent.chat.get_history()[0].role == "user" # The function response
     assert voice_agent.chat.get_history()[1].role == "model" # The deterministic text
 
-def test_booking_without_confirmation_blocked(voice_agent):
-    # Agent tries to book without being confirmed
-    voice_agent.state["appointment_state"] = "IDLE"
-    
+@pytest.mark.parametrize(("state", "utterance"), [
+    ("IDLE", "Book it"),
+    ("READY_FOR_CONFIRMATION", "No, don't book it"),
+    ("READY_FOR_CONFIRMATION", "Yesterday worked better"),
+    ("READY_FOR_CONFIRMATION", "Yes, but change the time"),
+])
+def test_booking_without_confirmation_blocked(voice_agent, state, utterance):
+    voice_agent.state.update(
+        appointment_state=state, doctor=10, date="2026-08-11", time="10:00 AM",
+        slot=5, appointment_type="Hospital",
+    )
     mock_response = MagicMock()
     mock_fc = MagicMock()
     mock_fc.name = "book_appointment"
@@ -98,16 +105,19 @@ def test_booking_without_confirmation_blocked(voice_agent):
     
     voice_agent.chat.send_message_mock.return_value = mock_response
     
-    response_text = asyncio.run(voice_agent.process_user_input("Book it"))
+    response_text = asyncio.run(voice_agent.process_user_input(utterance))
     
     # Must block
     assert "I need your confirmation" in response_text
-    assert voice_agent.state["appointment_state"] == "READY_FOR_CONFIRMATION"
+    assert voice_agent.state["appointment_state"] == "IDLE"
     voice_agent.tools_handler.book_appointment.assert_not_called()
 
 def test_yes_confirm_allows_booking(voice_agent):
     # Agent is ready for confirmation
-    voice_agent.state["appointment_state"] = "READY_FOR_CONFIRMATION"
+    voice_agent.state.update(
+        appointment_state="READY_FOR_CONFIRMATION", doctor=10, date="2026-08-11",
+        time="10:00 AM", slot=5, appointment_type="Hospital",
+    )
     
     # Setup mock to return a function call for book_appointment
     mock_response = MagicMock()
@@ -130,7 +140,10 @@ def test_yes_confirm_allows_booking(voice_agent):
     # Assertions
     assert "Your appointment has been booked successfully" in response_text
     assert voice_agent.state["appointment_state"] == "BOOKED"
-    voice_agent.tools_handler.book_appointment.assert_called_once()
+    voice_agent.tools_handler.book_appointment.assert_called_once_with(
+        doctor_id=10, department_id=None, branch_id=None, organization_id=None,
+        date="2026-08-11", time="10:00 AM", slot_id=5, appointment_type="Hospital",
+    )
     assert voice_agent.gemini_request_count == 1
 
 def test_macro_tool_no_availability(voice_agent):

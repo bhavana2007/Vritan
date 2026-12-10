@@ -1,10 +1,10 @@
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import NotificationBell from "./NotificationBell";
 
 function PharmacySidebar({ currentPage }) {
   const navigate = useNavigate();
-  const { user, logout } = useAuth();
+  const { logout } = useAuth();
   const location = useLocation();
 
   const handleLogout = () => {
@@ -52,6 +52,7 @@ function PharmacySidebar({ currentPage }) {
             </button>
           );
         })}
+        <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">Account and workspaces</Link>
       </nav>
 
       <div className="p-4 border-t border-slate-200 bg-slate-50/70">

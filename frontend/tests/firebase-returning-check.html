@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>VRITAN Firebase Returning Patient Check</title>
+  </head>
+  <body>
+    <main>
+      <h1>Firebase returning patient check</h1>
+      <p>Use a saved fictional number with an existing isolated patient account.</p>
+      <form id="request-fixture">
+        <label>Fictional phone number <input id="phone" type="tel" required></label>
+        <button type="submit">Request test code</button>
+      </form>
+      <form id="verify-fixture" hidden>
+        <label>Private test code <input id="code" type="password" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required></label>
+        <button type="submit">Verify returning patient and replay protection</button>
+      </form>
+      <p id="result" role="status"></p>
+      <p id="invalid-check" role="status"></p>
+      <div id="recaptcha"></div>
+    </main>
+    <script type="module" src="./firebase-returning-check.js"></script>
+  </body>
+</html>

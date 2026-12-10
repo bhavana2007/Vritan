@@ -1,17 +1,20 @@
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Request, Query
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Query
+from sqlalchemy.orm import Session, joinedload, selectinload
 from typing import List, Optional
 from datetime import datetime
 import uuid
 from pydantic import BaseModel
 from enum import Enum
 
+from appointment_utils import can_cancel_appointment, get_current_ist_time, slot_time, sync_appointment_status
 from database import get_db
+from services.audit_service import log_privacy_event
+from services.private_files import signature_data_uri
 from models import User, Patient, Appointment, MedicalRecord, Prescription, Notification, Doctor, AppointmentSlot, DoctorProfile
 from org_models import Organization, Branch, Department
 from security import get_current_user
 from dependencies.patient_profile import get_active_patient
-from schemas import UserRegister, MedicalRecordPublic
+from schemas import UserRegister, MedicalRecordPublic, PrescriptionDetailResponse
 
 router = APIRouter(prefix="/patient", tags=["Patient Portal"])
 
@@ -93,12 +96,7 @@ def get_me(patient: Patient = Depends(get_active_patient)):
 
 @router.get("/dashboard-summary")
 def get_dashboard_summary(db: Session = Depends(get_db), patient: Patient = Depends(get_active_patient)):
-    from appointment_utils import sync_appointment_status
-    import zoneinfo
-    from datetime import datetime
-    
-    IST = zoneinfo.ZoneInfo("Asia/Kolkata")
-    now_ist = datetime.now(IST)
+    now_ist = get_current_ist_time()
     today_ist = now_ist.date()
     current_time_str = now_ist.strftime("%H:%M")
 
@@ -109,6 +107,8 @@ def get_dashboard_summary(db: Session = Depends(get_db), patient: Patient = Depe
     ).filter(
         Appointment.patient_id == patient.id,
         Appointment.status == "Confirmed",
+        Appointment.is_deleted.is_(False),
+        AppointmentSlot.is_deleted.is_(False),
         or_(
             AppointmentSlot.date > today_ist,
             and_(
@@ -127,7 +127,7 @@ def get_dashboard_summary(db: Session = Depends(get_db), patient: Patient = Depe
     
     if upcoming_apt_slot:
         upcoming_apt, slot = upcoming_apt_slot
-        if sync_appointment_status(upcoming_apt, slot):
+        if sync_appointment_status(db, upcoming_apt, slot):
             db.commit()
             db.refresh(upcoming_apt)
         
@@ -160,20 +160,24 @@ def get_dashboard_summary(db: Session = Depends(get_db), patient: Patient = Depe
             if dept:
                 department_name = dept.name
             
+        from services.location_service import appointment_location_details
+        loc_info = appointment_location_details(db, upcoming_apt)
         upcoming_apt_dict = {
             "appointment_uid": upcoming_apt.appointment_uid,
             "id": upcoming_apt.id,
             "patient_id": upcoming_apt.patient_id,
             "doctor_id": upcoming_apt.doctor_id,
             "doctor_name": doctor.full_name if doctor else "Unknown",
-            "hospital_name": hospital_name,
+            "hospital_name": hospital_name if hospital_name != "Unknown Hospital" else (loc_info["location"].get("location_name") or hospital_name),
             "department_name": department_name,
             "branch_id": upcoming_apt.branch_id,
+            "branch_name": loc_info["location"].get("branch_name"),
             "date": slot.date.strftime("%Y-%m-%d") if slot.date else None,
             "start_time": slot.start_time,
             "end_time": slot.end_time,
             "status": upcoming_apt.status,
-            "token": upcoming_apt.token_number or f"TKN-{upcoming_apt.id}"
+            "token": upcoming_apt.token_number or f"TKN-{upcoming_apt.id}",
+            **loc_info,
         }
     
     # Recent record
@@ -196,17 +200,19 @@ def get_dashboard_summary(db: Session = Depends(get_db), patient: Patient = Depe
 
 @router.get("/appointments")
 def get_patient_appointments(db: Session = Depends(get_db), patient: Patient = Depends(get_active_patient)):
-    from appointment_utils import sync_appointment_status
-    
     try:
-        appointments = db.query(Appointment).filter(Appointment.patient_id == patient.id).all()
+        appointments = db.query(Appointment).filter(
+            Appointment.patient_id == patient.id,
+            Appointment.is_deleted.is_(False),
+        ).all()
         result = []
+        now = get_current_ist_time()
         
         needs_commit = False
         for apt in appointments:
             slot = db.query(AppointmentSlot).filter(AppointmentSlot.id == apt.slot_id).first()
             
-            if sync_appointment_status(apt, slot):
+            if sync_appointment_status(db, apt, slot):
                 needs_commit = True
             
             doctor = db.query(Doctor).filter(Doctor.user_id == apt.doctor_id).first()
@@ -238,6 +244,8 @@ def get_patient_appointments(db: Session = Depends(get_db), patient: Patient = D
                 if b:
                     branch_name = b.name
 
+            from services.location_service import appointment_location_details
+            loc_info = appointment_location_details(db, apt)
             result.append({
                 "appointment_uid": apt.appointment_uid,
                 "id": apt.id,
@@ -245,9 +253,9 @@ def get_patient_appointments(db: Session = Depends(get_db), patient: Patient = D
                 "doctor_id": apt.doctor_id,
                 "doctor_name": doctor.full_name if doctor else "Unknown Doctor",
                 "hospital_id": getattr(apt, "organization_id", None) or getattr(apt, "hospital_id", None),
-                "hospital_name": hospital_name,
+                "hospital_name": hospital_name if hospital_name != "Unknown Hospital" else (loc_info["location"].get("location_name") or hospital_name),
                 "branch_id": apt.branch_id,
-                "branch_name": branch_name,
+                "branch_name": branch_name if branch_name != "Unknown Branch" else (loc_info["location"].get("branch_name") or branch_name),
                 "department_id": apt.department_id,
                 "department_name": department_name,
                 "slot_id": apt.slot_id,
@@ -256,7 +264,10 @@ def get_patient_appointments(db: Session = Depends(get_db), patient: Patient = D
                 "end_time": slot.end_time if slot else None,
                 "token": apt.token_number or f"TKN-{apt.id}",
                 "status": status,
-                "consultation_mode": getattr(apt, "consultation_mode", "Offline")
+                "can_cancel": can_cancel_appointment(apt, slot, now),
+                "consultation_mode": getattr(apt, "consultation_mode", "Offline"),
+                "appointment_type": apt.appointment_type,
+                **loc_info,
             })
             
         if needs_commit:
@@ -271,31 +282,207 @@ def get_patient_appointments(db: Session = Depends(get_db), patient: Patient = D
 
 @router.post("/appointments/{appointment_uid}/cancel")
 def cancel_appointment(appointment_uid: str, db: Session = Depends(get_db), patient: Patient = Depends(get_active_patient)):
-    apt = db.query(Appointment).filter(Appointment.appointment_uid == appointment_uid, Appointment.patient_id == patient.id).first()
+    apt = db.query(Appointment).filter(
+        Appointment.appointment_uid == appointment_uid,
+        Appointment.patient_id == patient.id,
+        Appointment.is_deleted.is_(False),
+    ).populate_existing().with_for_update().first()
     if not apt:
         raise HTTPException(status_code=404, detail="Appointment not found")
-        
-    if apt.status not in ["Confirmed", "Requested", "Booked"]:
+    if apt.status == "Cancelled":
+        return {"message": "Appointment cancelled successfully"}
+
+    slot = db.query(AppointmentSlot).filter(
+        AppointmentSlot.id == apt.slot_id,
+    ).populate_existing().with_for_update().first()
+    if not can_cancel_appointment(apt, slot, get_current_ist_time()):
         raise HTTPException(status_code=400, detail="Cannot cancel this appointment")
-        
+
     apt.status = "Cancelled"
-    
-    # Free up slot
-    if apt.slot_id:
-        slot = db.query(AppointmentSlot).filter(AppointmentSlot.id == apt.slot_id).first()
-        if slot:
-            slot.status = "AVAILABLE"
+    if slot and slot.status == "BOOKED":
+        slot.status = "AVAILABLE"
             
     db.commit()
+
+    try:
+        from notification_models import Notification
+        from services.email_service import send_appointment_cancellation_email
+
+        doc_obj = db.query(Doctor).filter(Doctor.user_id == apt.doctor_id).first()
+        doc_user = db.query(User).filter(User.id == apt.doctor_id).first()
+        pat_user = db.query(User).filter(User.id == patient.user_id).first()
+        branch_obj = db.query(Branch).filter(Branch.id == apt.branch_id).first() if apt.branch_id else None
+        doc_name = doc_obj.full_name if doc_obj else "Doctor"
+        branch_name = branch_obj.name if branch_obj else (doc_obj.hospital if doc_obj else None) or "Clinic / Telemedicine"
+        slot_display = f"{slot.date} {slot.start_time}-{slot.end_time}" if slot else "Scheduled time"
+
+        if pat_user:
+            db.add(Notification(
+                user_id=pat_user.id,
+                recipient_user_id=pat_user.id,
+                recipient_role="patient",
+                title="Appointment Cancelled",
+                message=f"Appointment {apt.appointment_uid} with Dr. {doc_name} ({slot_display}) was cancelled.",
+                priority="Normal",
+                category="Appointment",
+                type="warning",
+                source_module="appointments",
+                entity_uid=str(apt.appointment_uid),
+                channels_supported=["in-app", "email"],
+            ))
+        if doc_user:
+            db.add(Notification(
+                user_id=doc_user.id,
+                recipient_user_id=doc_user.id,
+                recipient_role="doctor",
+                title="Appointment Cancelled by Patient",
+                message=f"Appointment {apt.appointment_uid} for {patient.full_name} ({slot_display}) was cancelled.",
+                priority="Normal",
+                category="Appointment",
+                type="warning",
+                source_module="appointments",
+                entity_uid=str(apt.appointment_uid),
+                channels_supported=["in-app", "email"],
+            ))
+        db.commit()
+
+        if pat_user and pat_user.email:
+            send_appointment_cancellation_email(
+                to_email=pat_user.email,
+                recipient_name=patient.full_name,
+                appointment_uid=apt.appointment_uid,
+                doctor_name=doc_name,
+                branch_name=branch_name,
+                slot_display=slot_display,
+            )
+        if doc_user and doc_user.email:
+            send_appointment_cancellation_email(
+                to_email=doc_user.email,
+                recipient_name=f"Dr. {doc_name}",
+                appointment_uid=apt.appointment_uid,
+                doctor_name=doc_name,
+                branch_name=branch_name,
+                slot_display=slot_display,
+            )
+    except Exception:
+        pass
+
     return {"message": "Appointment cancelled successfully"}
+
+
+class RescheduleAppointmentRequest(BaseModel):
+    new_date: str
+    new_time: str
+    new_slot_id: Optional[int] = None
+
+
+@router.post("/appointments/{appointment_uid}/reschedule")
+def reschedule_appointment(
+    appointment_uid: str,
+    req: RescheduleAppointmentRequest,
+    db: Session = Depends(get_db),
+    patient: Patient = Depends(get_active_patient),
+):
+    from services.appointment_discovery import reschedule_patient_appointment
+
+    return reschedule_patient_appointment(
+        db=db,
+        patient=patient,
+        appointment_uid=appointment_uid,
+        new_date=req.new_date,
+        new_time=req.new_time,
+        new_slot_id=req.new_slot_id,
+    )
+
+
+@router.get("/appointments/discover")
+def discover_patient_appointments(
+    specialty: Optional[str] = Query(default=None),
+    city: Optional[str] = Query(default=None),
+    date: Optional[str] = Query(default=None),
+    preferred_time: Optional[str] = Query(default=None),
+    doctor_name: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+    patient: Patient = Depends(get_active_patient),
+):
+    from services.appointment_discovery import discover_appointments
+
+    return discover_appointments(
+        db=db,
+        patient=patient,
+        specialty=specialty,
+        date=date,
+        city=city,
+        preferred_time=preferred_time,
+        doctor_name=doctor_name,
+    )
 
 @router.get("/appointments/organizations")
 def get_organizations(db: Session = Depends(get_db), current_user: User = Depends(require_patient)):
-    return db.query(Organization).filter(Organization.verification_status == "APPROVED", Organization.status == "ACTIVE").all()
+    from services.location_service import build_location_payload
+    orgs = db.query(Organization).filter(Organization.verification_status.in_(["APPROVED", "VERIFIED"]), Organization.status == "ACTIVE", Organization.is_deleted.is_(False)).all()
+    results = []
+    for org in orgs:
+        loc = build_location_payload(
+            location_name=org.name,
+            address=org.address,
+            city=org.city,
+            district=org.district,
+            state=org.state,
+            pincode=org.pincode,
+            latitude=org.latitude,
+            longitude=org.longitude,
+            location_verified=bool(org.latitude and org.longitude),
+        )
+        results.append({
+            "id": org.id,
+            "organization_uid": org.organization_uid,
+            "vritan_id": org.vritan_id,
+            "name": org.name,
+            "organization_type": org.organization_type,
+            "address": org.address,
+            "city": org.city,
+            "district": org.district,
+            "state": org.state,
+            "pincode": org.pincode,
+            "phone": org.phone,
+            "latitude": org.latitude,
+            "longitude": org.longitude,
+            "location": loc,
+        })
+    return results
 
 @router.get("/appointments/organizations/{org_id}/branches")
 def get_branches(org_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_patient)):
-    return db.query(Branch).filter(Branch.organization_id == org_id, Branch.status == "ACTIVE").all()
+    from services.location_service import branch_location_payload
+    org = db.get(Organization, org_id)
+    branches = db.query(Branch).filter(Branch.organization_id == org_id, Branch.status == "ACTIVE", Branch.is_deleted.is_(False)).all()
+    results = []
+    for b in branches:
+        loc = branch_location_payload(b, org)
+        results.append({
+            "id": b.id,
+            "branch_uid": b.branch_uid,
+            "organization_id": b.organization_id,
+            "name": b.name,
+            "address": loc["address"],
+            "city": loc["city"],
+            "district": loc["district"],
+            "state": loc["state"],
+            "pincode": loc["pincode"],
+            "landmark": loc["landmark"],
+            "latitude": loc["latitude"],
+            "longitude": loc["longitude"],
+            "google_place_id": loc["google_place_id"],
+            "location_verified": loc["location_verified"],
+            "location_updated_at": loc["location_updated_at"],
+            "is_default": b.is_default,
+            "phone": b.phone,
+            "email": b.email,
+            "status": b.status,
+            "location": loc,
+        })
+    return results
 
 @router.get("/appointments/branches/{branch_id}/departments")
 def get_departments(branch_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_patient)):
@@ -303,16 +490,47 @@ def get_departments(branch_id: int, db: Session = Depends(get_db), current_user:
 
 @router.get("/appointments/departments/{dept_id}/doctors")
 def get_doctors(dept_id: int, db: Session = Depends(get_db), current_user: User = Depends(require_patient)):
-    from org_models import BranchDoctorAffiliation, Branch
-    affiliations = db.query(BranchDoctorAffiliation).join(
+    from org_models import BranchDoctorAffiliation, Branch, Department, Organization
+    from appointment_models import DoctorProfile
+    from services.location_service import branch_location_payload
+
+    dept = db.get(Department, dept_id)
+    affiliations = db.query(BranchDoctorAffiliation, Branch, Organization).join(
         Branch, Branch.id == BranchDoctorAffiliation.branch_id
+    ).join(
+        Organization, Organization.id == Branch.organization_id
     ).filter(
         BranchDoctorAffiliation.department_id == dept_id,
         BranchDoctorAffiliation.status == "ACTIVE",
-        Branch.status == "ACTIVE"
+        BranchDoctorAffiliation.is_deleted.is_(False),
+        Branch.status == "ACTIVE",
     ).all()
-    doctor_ids = [aff.doctor_id for aff in affiliations]
-    return db.query(Doctor).filter(Doctor.user_id.in_(doctor_ids), Doctor.verification_status == "APPROVED").all()
+
+    results = []
+    for aff, branch, org in affiliations:
+        doc = db.query(Doctor).filter(Doctor.user_id == aff.doctor_id, Doctor.verification_status.in_(["APPROVED", "VERIFIED"])).first()
+        if not doc:
+            continue
+        profile = db.query(DoctorProfile).filter(DoctorProfile.doctor_id == doc.user_id).first()
+        results.append({
+            "id": doc.user_id,
+            "user_id": doc.user_id,
+            "full_name": doc.full_name,
+            "specialization": doc.specialization,
+            "qualification": doc.qualification,
+            "years_of_experience": doc.years_of_experience,
+            "languages_spoken": doc.languages_spoken,
+            "consultation_fee": int(profile.consultation_fee) if (profile and profile.consultation_fee) else 500,
+            "practice_type": doc.practice_type,
+            "profile_image_url": doc.profile_image_url,
+            "hospital": org.name,
+            "branch_id": branch.id,
+            "branch_name": branch.name,
+            "department_id": dept_id,
+            "department_name": dept.name if dept else doc.specialization,
+            "location": branch_location_payload(branch, org, department_name=dept.name if dept else doc.specialization),
+        })
+    return results
 
 class PracticeTypeEnum(str, Enum):
     HOSPITAL = "HOSPITAL"
@@ -340,6 +558,8 @@ class PatientAppointmentDoctorPublic(BaseModel):
     department_name: Optional[str] = None
     organization_id: Optional[int] = None
     hospital_name: Optional[str] = None
+    location: Optional[dict] = None
+    affiliations: list[dict] = []
 
     class Config:
         from_attributes = True
@@ -390,6 +610,34 @@ def get_doctor_by_user_id(user_id: int, db: Session = Depends(get_db), current_u
 
     practice_type_enum = map_practice_type_to_enum(doctor.practice_type)
 
+    from services.location_service import branch_location_payload, doctor_clinic_location_payload
+
+    all_affs = db.query(BranchDoctorAffiliation, Branch, Organization, Department)\
+        .join(Branch, Branch.id == BranchDoctorAffiliation.branch_id)\
+        .join(Organization, Organization.id == Branch.organization_id)\
+        .outerjoin(Department, Department.id == BranchDoctorAffiliation.department_id)\
+        .filter(
+            BranchDoctorAffiliation.doctor_id == doctor.user_id,
+            BranchDoctorAffiliation.status == "ACTIVE",
+            BranchDoctorAffiliation.is_deleted.is_(False),
+            Branch.status == "ACTIVE",
+            Branch.is_deleted.is_(False),
+        ).all()
+
+    affiliations_list = [
+        {
+            "organization_id": o.id,
+            "hospital_name": o.name,
+            "branch_id": b.id,
+            "branch_name": b.name,
+            "department_id": d.id if d else None,
+            "department_name": d.name if d else doctor.specialization,
+            "employment_type": a.employment_type,
+            "location": branch_location_payload(b, o, department_name=d.name if d else doctor.specialization),
+        }
+        for a, b, o, d in all_affs
+    ]
+
     # Resolve related fields
     branch_id = affiliation.branch_id if affiliation else None
     branch_name = branch.name if branch else None
@@ -397,6 +645,11 @@ def get_doctor_by_user_id(user_id: int, db: Session = Depends(get_db), current_u
     department_name = department.name if department else (profile.department.name if (profile and profile.department) else None)
     organization_id = branch.organization_id if branch else None
     hospital_name = organization.name if organization else doctor.hospital
+    primary_location = (
+        branch_location_payload(branch, organization, department_name=department_name)
+        if branch
+        else doctor_clinic_location_payload(doctor)
+    )
 
     return PatientAppointmentDoctorPublic(
         id=profile.id if profile else None,
@@ -417,15 +670,41 @@ def get_doctor_by_user_id(user_id: int, db: Session = Depends(get_db), current_u
         department_id=department_id,
         department_name=department_name,
         organization_id=organization_id,
-        hospital_name=hospital_name
+        hospital_name=hospital_name,
+        location=primary_location,
+        affiliations=affiliations_list,
     )
 
 @router.get("/appointments/independent-doctors")
 def get_independent_doctors(db: Session = Depends(get_db), current_user: User = Depends(require_patient)):
-    return db.query(Doctor).filter(
+    from services.location_service import doctor_clinic_location_payload
+    docs = db.query(Doctor).filter(
         Doctor.practice_type.in_(["Independent Clinic", "Independent Clinic / Private Practice", "Hybrid"]),
         Doctor.is_verified == True
     ).all()
+    results = []
+    for doc in docs:
+        profile = db.query(DoctorProfile).filter(DoctorProfile.doctor_id == doc.user_id).first()
+        results.append({
+            "user_id": doc.user_id,
+            "id": doc.user_id,
+            "full_name": doc.full_name,
+            "specialization": doc.specialization,
+            "qualification": doc.qualification,
+            "years_of_experience": doc.years_of_experience,
+            "languages_spoken": doc.languages_spoken,
+            "practice_type": doc.practice_type,
+            "consultation_fee": int(profile.consultation_fee) if (profile and profile.consultation_fee) else 500,
+            "profile_image_url": doc.profile_image_url,
+            "clinic_name": doc.clinic_name,
+            "clinic_address": doc.clinic_address,
+            "clinic_city": doc.clinic_city,
+            "clinic_landmark": doc.clinic_landmark,
+            "clinic_latitude": doc.clinic_latitude,
+            "clinic_longitude": doc.clinic_longitude,
+            "location": doctor_clinic_location_payload(doc),
+        })
+    return results
 
 @router.get("/appointments/telemedicine-doctors")
 def get_telemedicine_doctors(db: Session = Depends(get_db), current_user: User = Depends(require_patient)):
@@ -435,15 +714,26 @@ def get_telemedicine_doctors(db: Session = Depends(get_db), current_user: User =
     ).all()
 
 @router.get("/appointments/doctors/{doctor_id}/slots")
-def get_slots(doctor_id: int, date: str, db: Session = Depends(get_db), current_user: User = Depends(require_patient)):
-    # Convert date string to python Date
-    target_date = datetime.strptime(date, "%Y-%m-%d").date()
+def get_slots(doctor_id: int, date: str, db: Session = Depends(get_db), current_user: User = Depends(require_patient),
+              branch_id: int | None = None):
+    try:
+        target_date = datetime.strptime(date, "%Y-%m-%d").date()
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Enter an appointment date in YYYY-MM-DD format") from None
+    if target_date < get_current_ist_time().date():
+        return []
+    if not db.query(Doctor.user_id).filter(Doctor.user_id == doctor_id,
+                                           Doctor.is_verified.is_(True)).with_for_update().first():
+        return []
     
     # Check if slots exist for this doctor on this date
-    slots = db.query(AppointmentSlot).filter(
+    slot_query = db.query(AppointmentSlot).filter(
         AppointmentSlot.doctor_id == doctor_id,
-        AppointmentSlot.date == target_date
-    ).all()
+        AppointmentSlot.date == target_date,
+        AppointmentSlot.is_deleted.is_(False),
+    )
+    existing_slots = slot_query.with_for_update().all()
+    slots = [slot for slot in existing_slots if branch_id is None or slot.branch_id == branch_id]
     
     # If no slots exist, we generate availability-driven slots
     if not slots:
@@ -455,6 +745,7 @@ def get_slots(doctor_id: int, date: str, db: Session = Depends(get_db), current_
         one_off_exc = db.query(DoctorAvailabilityException).filter(
             DoctorAvailabilityException.doctor_id == doctor_id,
             DoctorAvailabilityException.exception_date == target_date,
+            DoctorAvailabilityException.is_deleted.is_(False),
             DoctorAvailabilityException.is_recurring == False
         ).first()
         if one_off_exc:
@@ -463,6 +754,7 @@ def get_slots(doctor_id: int, date: str, db: Session = Depends(get_db), current_
         # 2. Check recurring exceptions (e.g. Saturday OFF)
         recurring_exceptions = db.query(DoctorAvailabilityException).filter(
             DoctorAvailabilityException.doctor_id == doctor_id,
+            DoctorAvailabilityException.is_deleted.is_(False),
             DoctorAvailabilityException.is_recurring == True
         ).all()
         
@@ -485,16 +777,26 @@ def get_slots(doctor_id: int, date: str, db: Session = Depends(get_db), current_
 
         # 3. Get weekday availability
         day_of_week = target_date.weekday()
-        availabilities = db.query(DoctorAvailability).filter(
+        schedules = db.query(DoctorAvailability).filter(
             DoctorAvailability.doctor_id == doctor_id,
-            DoctorAvailability.day_of_week == day_of_week
-        ).all()
+            DoctorAvailability.day_of_week == day_of_week,
+            DoctorAvailability.is_deleted.is_(False),
+        )
+        if branch_id is not None:
+            schedules = schedules.filter(DoctorAvailability.branch_id == branch_id)
+        availabilities = schedules.all()
 
         # Resolve branch ID and check branch status
-        affiliation = db.query(BranchDoctorAffiliation).filter(
+        affiliations = db.query(BranchDoctorAffiliation).filter(
             BranchDoctorAffiliation.doctor_id == doctor_id,
-            BranchDoctorAffiliation.status == "ACTIVE"
-        ).first()
+            BranchDoctorAffiliation.status == "ACTIVE",
+            BranchDoctorAffiliation.is_deleted.is_(False),
+        )
+        if branch_id is not None:
+            affiliations = affiliations.filter(BranchDoctorAffiliation.branch_id == branch_id)
+        affiliation = affiliations.first()
+        if branch_id is not None and affiliation is None:
+            return []
         branch_id = affiliation.branch_id if affiliation else None
         
         if branch_id:
@@ -503,60 +805,38 @@ def get_slots(doctor_id: int, date: str, db: Session = Depends(get_db), current_
             if not branch or branch.status != "ACTIVE":
                 return [] # Block slots if branch is not active
 
-        # Helper to convert HH:MM to 12-hour AM/PM format
-        def format_time_12h(time_str: str) -> str:
-            t = datetime.strptime(time_str, "%H:%M")
-            return t.strftime("%I:%M %p")
-
         if availabilities:
+            reserved_times = [(slot_time(target_date, slot.start_time), slot_time(target_date, slot.end_time))
+                              for slot in existing_slots]
             for avail in availabilities:
                 start_dt = datetime.strptime(avail.start_time, "%H:%M")
                 end_dt = datetime.strptime(avail.end_time, "%H:%M")
                 duration = avail.slot_duration_minutes or 30
+                if duration < 1:
+                    continue
                 
                 curr_dt = start_dt
                 while curr_dt + timedelta(minutes=duration) <= end_dt:
                     slot_start = curr_dt.strftime("%H:%M")
-                    time_str = format_time_12h(slot_start)
-                    
-                    new_slot = AppointmentSlot(
-                        doctor_id=doctor_id,
-                        branch_id=branch_id,
-                        date=target_date,
-                        start_time=time_str,
-                        end_time=time_str,
-                        status="AVAILABLE"
-                    )
-                    db.add(new_slot)
+                    slot_end = (curr_dt + timedelta(minutes=duration)).strftime("%H:%M")
+                    start = slot_time(target_date, slot_start)
+                    end = slot_time(target_date, slot_end)
+                    if not any(first and last and first < end and start < last for first, last in reserved_times):
+                        reserved_times.append((start, end))
+                        db.add(AppointmentSlot(doctor_id=doctor_id, branch_id=branch_id, date=target_date,
+                                               start_time=slot_start,
+                                               end_time=slot_end,
+                                               status="AVAILABLE"))
                     curr_dt += timedelta(minutes=duration)
             db.commit()
-        else:
-            # Fallback to standard times if no custom availability configured
-            if day_of_week < 5:
-                standard_times = ["09:00 AM", "10:00 AM", "11:00 AM", "01:00 PM", "02:00 PM", "04:00 PM"]
-                for time_str in standard_times:
-                    new_slot = AppointmentSlot(
-                        doctor_id=doctor_id,
-                        branch_id=branch_id,
-                        date=target_date,
-                        start_time=time_str,
-                        end_time=time_str,
-                        status="AVAILABLE"
-                    )
-                    db.add(new_slot)
-                db.commit()
-
         # Re-fetch generated slots
-        slots = db.query(AppointmentSlot).filter(
-            AppointmentSlot.doctor_id == doctor_id,
-            AppointmentSlot.date == target_date
-        ).all()
+        slots = slot_query.filter(AppointmentSlot.branch_id == branch_id).all()
         
     result = []
     for s in slots:
         result.append({
             "id": s.id,
-            "time": s.start_time,
+            "time": start.strftime("%I:%M %p") if (start := slot_time(s.date, s.start_time)) else s.start_time,
             "available": s.status == "AVAILABLE"
         })
     return result
@@ -586,10 +866,29 @@ def book_appointment(req: BookAppointmentRequest, db: Session = Depends(get_db),
     else:
         raise HTTPException(status_code=400, detail="Invalid appointment_type")
 
-    # Verify slot is available
-    slot = db.query(AppointmentSlot).filter(AppointmentSlot.id == req.slot_id).first()
+    slot = db.query(AppointmentSlot).filter(
+        AppointmentSlot.id == req.slot_id,
+        AppointmentSlot.doctor_id == req.doctor_id,
+        AppointmentSlot.is_deleted.is_(False),
+    ).populate_existing().with_for_update().first()
     if not slot or slot.status != "AVAILABLE":
         raise HTTPException(status_code=400, detail="Slot is no longer available")
+    now_ist = get_current_ist_time().replace(second=0, microsecond=0)
+    start = slot_time(slot.date, slot.start_time)
+    end = slot_time(slot.date, slot.end_time)
+    if not start or not end or start >= end or start < now_ist:
+        raise HTTPException(status_code=400, detail="Invalid appointment slot time.")
+    if slot.date.isoformat() != req.date or slot_time(slot.date, req.time) != start or slot.branch_id != req.branch_id:
+        raise HTTPException(status_code=409, detail="The slot no longer matches the requested date, time, or branch.")
+
+    from services.appointment_discovery import check_duplicate_patient_booking
+
+    duplicate = check_duplicate_patient_booking(db, patient.id, req.doctor_id, slot)
+    if duplicate:
+        raise HTTPException(
+            status_code=409,
+            detail="You already have an active appointment with this doctor on this date or at this time.",
+        )
     
     # Mark slot as booked
     slot.status = "BOOKED"
@@ -604,38 +903,153 @@ def book_appointment(req: BookAppointmentRequest, db: Session = Depends(get_db),
         appointment_type=req.appointment_type,
         status="Confirmed"
     )
-    
+    from services.location_service import apply_appointment_location_snapshot, appointment_location_details
+    apply_appointment_location_snapshot(db, new_apt)
+
     db.add(new_apt)
     db.commit()
     db.refresh(new_apt)
+
+    try:
+        from notification_models import Notification
+        from services.email_service import send_appointment_confirmation_email
+
+        doc_obj = db.query(Doctor).filter(Doctor.user_id == req.doctor_id).first()
+        doc_user = db.query(User).filter(User.id == req.doctor_id).first()
+        pat_user = db.query(User).filter(User.id == patient.user_id).first()
+        branch_obj = db.query(Branch).filter(Branch.id == req.branch_id).first() if req.branch_id else None
+        doc_name = doc_obj.full_name if doc_obj else "Doctor"
+        branch_name = branch_obj.name if branch_obj else (doc_obj.hospital if doc_obj else None) or "Clinic / Telemedicine"
+        slot_display = f"{slot.date} {slot.start_time}-{slot.end_time}"
+
+        if pat_user:
+            db.add(Notification(
+                user_id=pat_user.id,
+                recipient_user_id=pat_user.id,
+                recipient_role="patient",
+                title="Appointment Confirmed",
+                message=f"Your appointment {new_apt.appointment_uid} with Dr. {doc_name} at {branch_name} is confirmed for {slot_display}.",
+                priority="Normal",
+                category="Appointment",
+                type="success",
+                source_module="appointments",
+                entity_uid=str(new_apt.appointment_uid),
+                channels_supported=["in-app", "email"],
+            ))
+        if doc_user:
+            db.add(Notification(
+                user_id=doc_user.id,
+                recipient_user_id=doc_user.id,
+                recipient_role="doctor",
+                title="New Appointment Scheduled",
+                message=f"Appointment {new_apt.appointment_uid} booked for {patient.full_name} ({slot_display}).",
+                priority="Normal",
+                category="Appointment",
+                type="info",
+                source_module="appointments",
+                entity_uid=str(new_apt.appointment_uid),
+                channels_supported=["in-app", "email"],
+            ))
+        db.commit()
+
+        if pat_user and pat_user.email:
+            send_appointment_confirmation_email(
+                to_email=pat_user.email,
+                recipient_name=patient.full_name,
+                appointment_uid=new_apt.appointment_uid,
+                doctor_name=doc_name,
+                branch_name=branch_name,
+                slot_display=slot_display,
+                patient_name=patient.full_name,
+            )
+        if doc_user and doc_user.email:
+            send_appointment_confirmation_email(
+                to_email=doc_user.email,
+                recipient_name=f"Dr. {doc_name}",
+                appointment_uid=new_apt.appointment_uid,
+                doctor_name=doc_name,
+                branch_name=branch_name,
+                slot_display=slot_display,
+                patient_name=patient.full_name,
+            )
+    except Exception:
+        pass
     
+    loc_details = appointment_location_details(db, new_apt)
     return {
         "id": new_apt.appointment_uid,
+        "appointment_uid": new_apt.appointment_uid,
         "token": new_apt.token_number or f"TKN-{new_apt.id}",
         "status": new_apt.status,
+        "date": slot.date.isoformat() if slot and slot.date else req.date,
+        "start_time": slot.start_time if slot else req.time,
+        "hospital_name": loc_details["location"].get("location_name"),
+        "branch_name": loc_details["location"].get("branch_name"),
+        "department_name": loc_details["location"].get("department_name"),
+        **loc_details,
         "message": "Appointment successfully booked."
+    }
+
+
+class LocationChangeDecision(BaseModel):
+    decision: str = "confirm"  # confirm | cancel
+
+
+@router.post("/appointments/{appointment_uid}/confirm-location-change")
+def confirm_appointment_location_change(
+    appointment_uid: str,
+    payload: LocationChangeDecision,
+    db: Session = Depends(get_db),
+    patient: Patient = Depends(get_active_patient),
+):
+    from services.location_service import apply_appointment_location_snapshot, appointment_location_details
+
+    apt = db.query(Appointment).filter(
+        Appointment.appointment_uid == appointment_uid,
+        Appointment.patient_id == patient.id,
+        Appointment.is_deleted.is_(False),
+    ).with_for_update().first()
+    if not apt:
+        raise HTTPException(status_code=404, detail="Appointment not found")
+    if apt.location_change_status != "PENDING_CONFIRMATION":
+        raise HTTPException(status_code=409, detail="This appointment does not have a pending location change")
+
+    decision = (payload.decision or "").strip().lower()
+    if decision == "cancel":
+        slot = db.query(AppointmentSlot).filter(AppointmentSlot.id == apt.slot_id).with_for_update().first()
+        apt.status = "Cancelled"
+        apt.location_change_status = "CANCELLED_BY_PATIENT"
+        if slot and slot.status == "BOOKED":
+            slot.status = "AVAILABLE"
+        db.commit()
+        return {"status": "Cancelled", "message": "Appointment cancelled due to consultation location change."}
+
+    if decision != "confirm":
+        raise HTTPException(status_code=422, detail="Decision must be 'confirm' or 'cancel'")
+
+    apply_appointment_location_snapshot(db, apt)
+    apt.location_change_status = "CONFIRMED"
+    apt.location_confirmed_at = datetime.utcnow()
+    apt.location_change_notice = None
+    db.commit()
+    db.refresh(apt)
+    return {
+        "status": apt.status,
+        "location_change_status": apt.location_change_status,
+        **appointment_location_details(db, apt),
+        "message": "Updated consultation location confirmed.",
     }
 
 # --- Records ---
 
 @router.get("/records", response_model=List[MedicalRecordPublic])
 def get_records(
-    request: Request,
     search: Optional[str] = Query(default=None),
     db: Session = Depends(get_db),
     patient: Patient = Depends(get_active_patient)
 ):
     from routers.auth import _medical_record_public
     
-    log_file = r"C:\Users\bhava\.gemini\antigravity\brain\ad970455-fb7a-447f-85e0-218b967365bc\scratch\auth_debug.log"
-    auth_header = request.headers.get("Authorization")
-    
-    with open(log_file, "a") as f:
-        f.write(f"\n=== GET /records === {datetime.now().isoformat()}\n")
-        f.write(f"Incoming JWT (Auth Header): {auth_header}\n")
-        f.write(f"Resolved Patient: ID={patient.id}, UID={patient.patient_uid}, user_id={patient.user_id}\n")
-        f.write(f"Search Query: {search}\n")
-        
     query = db.query(MedicalRecord).filter(MedicalRecord.patient_id == patient.id)
     
     if search and search.strip():
@@ -657,30 +1071,36 @@ def get_records(
         
     records = query.order_by(MedicalRecord.uploaded_at.desc()).all()
     
-    with open(log_file, "a") as f:
-        f.write(f"Query Result Count: {len(records)}\n")
-        
-    return [_medical_record_public(r) for r in records]
+    log_privacy_event(db, actor_id=patient.user_id, actor_role="patient", resource="patient",
+                      resource_id=patient.id, action="medical_record_read")
+    return [_medical_record_public(r, include_qr=True) for r in records]
 
 # --- Prescriptions ---
 
-@router.get("/prescriptions")
-def get_prescriptions(request: Request, db: Session = Depends(get_db), patient: Patient = Depends(get_active_patient)):
-    log_file = r"C:\Users\bhava\.gemini\antigravity\brain\ad970455-fb7a-447f-85e0-218b967365bc\scratch\auth_debug.log"
-    auth_header = request.headers.get("Authorization")
-    
-    with open(log_file, "a") as f:
-        f.write(f"\n=== GET /prescriptions === {datetime.now().isoformat()}\n")
-        f.write(f"Incoming JWT (Auth Header): {auth_header}\n")
-        f.write(f"Resolved Patient: ID={patient.id}, UID={patient.patient_uid}, user_id={patient.user_id}\n")
-        
-    prescriptions = db.query(Prescription).filter(Prescription.patient_id == patient.id).order_by(Prescription.created_at.desc()).all()
-    
-    with open(log_file, "a") as f:
-        f.write(f"SQL Executed: SELECT * FROM prescriptions WHERE patient_id = {patient.id}\n")
-        f.write(f"Query Result Count: {len(prescriptions)}\n")
-        
-    return prescriptions
+@router.get("/prescriptions", response_model=list[PrescriptionDetailResponse])
+def get_prescriptions(db: Session = Depends(get_db), patient: Patient = Depends(get_active_patient)):
+    prescriptions = db.query(Prescription).options(
+        joinedload(Prescription.doctor), selectinload(Prescription.medicines),
+    ).filter(
+        Prescription.patient_id == patient.id, Prescription.deleted_at.is_(None),
+    ).order_by(Prescription.created_at.desc()).all()
+    response = []
+    for prescription in prescriptions:
+        doctor = prescription.doctor
+        details = PrescriptionDetailResponse.model_validate(prescription)
+        details.patient_name = patient.full_name or ""
+        details.patient_uid = patient.patient_uid or ""
+        if doctor:
+            details.doctor_name = doctor.full_name or ""
+            details.doctor_specialization = doctor.specialization
+            details.doctor_hospital = doctor.hospital or ""
+            details.doctor_phone = doctor.phone or ""
+            details.doctor_signature_url = signature_data_uri(doctor.signature_image_url)
+        response.append(details)
+    log_privacy_event(db, actor_id=patient.user_id, actor_role="patient", resource="patient",
+                      resource_id=patient.id, action="prescription_read")
+    return response
+
 
 # --- Notifications ---
 

@@ -16,5 +16,4 @@ access_token = create_access_token(
     mobile=user.phone_number,
     is_verified=True
 )
-print("TOKEN:", access_token)
 print("PATIENT_ID:", patient.id)

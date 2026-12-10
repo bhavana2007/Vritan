@@ -1,10 +1,34 @@
-import React, { useState, useEffect } from 'react';
+import PrivateAvatar from "../PrivateAvatar";
+import { useState, useEffect } from 'react';
 import { appointmentsApi } from '../../api/appointments';
+import { locationsApi } from '../../api/locations';
+import LocationActions from '../LocationActions';
+import Modal from '../ui/Modal';
 
 const DoctorSelect = ({ data, onNext, onBack }) => {
     const [doctors, setDoctors] = useState([]);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState(null);
+    const [profileDoctor, setProfileDoctor] = useState(null);
+    const [profileDetails, setProfileDetails] = useState(null);
+    const [loadingProfile, setLoadingProfile] = useState(false);
+
+    const openDoctorProfile = async (doc) => {
+        setProfileDoctor(doc);
+        setProfileDetails(null);
+        setLoadingProfile(true);
+        try {
+            const docName = doc.full_name || doc.name || '';
+            const res = await locationsApi.getDoctors({ q: docName });
+            const list = res?.data?.items || res?.items || [];
+            const match = list.find((item) => item.user_id === (doc.user_id || doc.id)) || list[0];
+            setProfileDetails(match || null);
+        } catch {
+            setProfileDetails(null);
+        } finally {
+            setLoadingProfile(false);
+        }
+    };
 
     useEffect(() => {
         const fetchDoctors = async () => {
@@ -79,7 +103,7 @@ const DoctorSelect = ({ data, onNext, onBack }) => {
                             <div key={docId} className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col hover:shadow-md transition-shadow group">
                                 <div className="flex gap-4 items-start mb-4">
                                     {doc.profile_image_url ? (
-                                        <img src={doc.profile_image_url} alt={docName} className="w-16 h-16 rounded-full object-cover border border-slate-200" />
+                                        <PrivateAvatar src={doc.profile_image_url} alt={docName} className="w-16 h-16 rounded-full object-cover border border-slate-200" />
                                     ) : (
                                         <div className="w-16 h-16 bg-blue-50 text-blue-600 rounded-full flex items-center justify-center font-extrabold text-2xl uppercase border border-blue-100">
                                             {(docName).replace('Dr. ', '').charAt(0)}
@@ -113,11 +137,26 @@ const DoctorSelect = ({ data, onNext, onBack }) => {
                                     </div>
                                 </div>
 
+                                {doc.location && data.appointment_type !== 'Telemedicine' && (
+                                    <div className="mb-4">
+                                        <LocationActions
+                                            location={doc.location}
+                                            title={doc.clinic_name || docName}
+                                            compact
+                                        />
+                                    </div>
+                                )}
+
                                 <div className="flex gap-3 mt-auto">
-                                    <button className="flex-1 py-2.5 border border-slate-200 text-slate-600 font-bold rounded-xl hover:bg-slate-50 transition-colors">
+                                    <button
+                                        type="button"
+                                        onClick={() => openDoctorProfile(doc)}
+                                        className="flex-1 py-2.5 border border-slate-200 text-slate-600 font-bold rounded-xl hover:bg-slate-50 transition-colors"
+                                    >
                                         Profile
                                     </button>
                                     <button 
+                                        type="button"
                                         onClick={() => onNext({ doctor: doc })}
                                         className="flex-1 py-2.5 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 transition-colors shadow-sm"
                                     >
@@ -133,6 +172,76 @@ const DoctorSelect = ({ data, onNext, onBack }) => {
             <button onClick={onBack} className="px-6 py-2.5 bg-slate-100 border border-slate-200 rounded-xl hover:bg-slate-200 text-slate-700 font-semibold transition-colors">
                 &larr; Back
             </button>
+
+            <Modal
+                isOpen={Boolean(profileDoctor)}
+                onClose={() => setProfileDoctor(null)}
+                title={profileDoctor?.full_name || profileDoctor?.name || 'Doctor Profile'}
+                subtitle={profileDoctor ? `${profileDoctor.specialization || profileDoctor.qualification || 'Specialist'} · ${profileDoctor.practice_type || 'Consultation'}` : null}
+                size="2xl"
+                bodyClassName="space-y-4"
+                footer={(
+                    <div className="flex justify-end gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setProfileDoctor(null)}
+                            className="px-4 py-2 bg-slate-200 text-slate-700 rounded-lg text-sm font-semibold hover:bg-slate-300"
+                        >
+                            Close
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                const chosen = profileDoctor;
+                                setProfileDoctor(null);
+                                onNext({ doctor: chosen });
+                            }}
+                            className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-semibold hover:bg-blue-700"
+                        >
+                            Select Doctor &rarr;
+                        </button>
+                    </div>
+                )}
+            >
+                {profileDoctor && (
+                    <>
+                        {loadingProfile && (
+                            <p className="text-sm text-slate-500">Loading verified consultation locations...</p>
+                        )}
+                        {Array.isArray(profileDetails?.practice_locations) && profileDetails.practice_locations.length > 0 && (
+                            <div className="space-y-3">
+                                <p className="text-xs font-bold uppercase text-slate-500">Consultation Locations & Affiliations</p>
+                                {profileDetails.practice_locations.map((pl, idx) => (
+                                    <div key={`${pl.organization_id || 'clinic'}-${pl.branch_id || idx}`} className="space-y-1">
+                                        <p className="text-xs font-semibold text-slate-700">
+                                            {pl.organization_name}
+                                            {pl.branch_name && pl.branch_name !== pl.organization_name ? ` — ${pl.branch_name}` : ''}
+                                            {pl.department_name ? ` (${pl.department_name})` : ''}
+                                            <span className="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                                                {pl.type}
+                                            </span>
+                                        </p>
+                                        {pl.location && (
+                                            <LocationActions
+                                                location={pl.location}
+                                                title={pl.branch_name || pl.organization_name}
+                                                showOriginControls
+                                            />
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                        {!loadingProfile && (!profileDetails?.practice_locations || profileDetails.practice_locations.length === 0) && profileDoctor.location && (
+                            <LocationActions
+                                location={profileDoctor.location}
+                                title={profileDoctor.clinic_name || profileDoctor.full_name}
+                                showOriginControls
+                            />
+                        )}
+                    </>
+                )}
+            </Modal>
         </div>
     );
 };

@@ -9,6 +9,7 @@ from sqlalchemy.pool import StaticPool
 from main import app
 from database import Base, get_db
 from models import User, Patient, Doctor, MedicalRecord, Prescription, PrescriptionVerification, PrescriptionMedicine
+from pharmacy_models import Pharmacy
 import routers.auth
 
 # Use SQLite memory DB for testing
@@ -76,7 +77,7 @@ def create_patient_and_login(client, mobile, name):
     
     # Login patient
     login_payload = {
-        "firebase_id_token": f"token_{mobile}",
+        "firebase_id_token": f"fresh_login_token_{mobile}",
         "mobile": mobile
     }
     login_resp = client.post("/login/patient-firebase", json=login_payload)
@@ -234,9 +235,12 @@ def test_prescription_qr_lifecycle_and_security(client, db_session):
     # We will simulate a pharmacist user by creating a pharmacist user in DB
     pharm_user = User(
         phone_number="+917777777777",
-        role="pharmacist"
+        role="pharmacist", verification_status="APPROVED",
     )
     db_session.add(pharm_user)
+    db_session.flush()
+    db_session.add(Pharmacy(user_id=pharm_user.id, name="Test Pharmacy", drug_license_number="TEST-PHARMACY-LICENSE",
+                            verification_status="VERIFIED", is_active=True))
     db_session.commit()
     
     from security import create_access_token

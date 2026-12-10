@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import DoctorSidebar from '../components/DoctorSidebar';
 import { apiClient } from '../api/client';
 
@@ -28,14 +28,11 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
     const [isSaving, setIsSaving] = useState(false);
     const [message, setMessage] = useState(null);
 
-    useEffect(() => {
-        fetchSchedule();
-        fetchExceptions();
-    }, []);
-
-    const fetchSchedule = async () => {
+    const fetchSchedule = useCallback(async (signal) => {
+        setIsLoading(true);
         try {
-            const data = await apiClient.get(`/api/v1/doctor-schedule/availability${doctorId ? `?doctor_id=${doctorId}` : ''}`);
+            const data = await apiClient.get(`/api/v1/doctor-schedule/availability${doctorId ? `?doctor_id=${doctorId}` : ''}`, { signal });
+            if (signal.aborted) return;
             setSlotDuration(data.slot_duration_minutes || 30);
             
             const newSchedule = { 0: [], 1: [], 2: [], 3: [], 4: [], 5: [], 6: [] };
@@ -44,39 +41,49 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
             });
             setWeeklySchedule(newSchedule);
         } catch (error) {
-            console.error("Failed to load schedule", error);
+            if (!signal.aborted) console.error("Failed to load schedule", error);
         } finally {
-            setIsLoading(false);
+            if (!signal.aborted) setIsLoading(false);
         }
-    };
+    }, [doctorId]);
 
-    const fetchSlots = async (dateStr) => {
+    const fetchSlots = useCallback(async (dateStr, signal) => {
         setIsLoadingSlots(true);
         try {
-            const data = await apiClient.get(`/api/v1/appointments/slots?doctor_id=${doctorId}&date=${dateStr}`);
-            setDailySlots(data || []);
+            const data = await apiClient.get(`/api/v1/appointments/slots?doctor_id=${doctorId}&date=${dateStr}`, { signal });
+            if (!signal.aborted) setDailySlots(data || []);
         } catch (error) {
+            if (signal.aborted) return;
             console.error("Failed to load slots", error);
             setDailySlots([]);
         } finally {
-            setIsLoadingSlots(false);
+            if (!signal.aborted) setIsLoadingSlots(false);
         }
-    };
+    }, [doctorId]);
 
     useEffect(() => {
         if (activeTab === 'daily' && doctorId) {
-            fetchSlots(selectedDate);
+            const controller = new AbortController();
+            fetchSlots(selectedDate, controller.signal);
+            return () => controller.abort();
         }
-    }, [activeTab, selectedDate, doctorId]);
+    }, [activeTab, selectedDate, doctorId, fetchSlots]);
 
-    const fetchExceptions = async () => {
+    const fetchExceptions = useCallback(async (signal) => {
         try {
-            const data = await apiClient.get(`/api/v1/doctor-schedule/exceptions${doctorId ? `?doctor_id=${doctorId}` : ''}`);
-            setExceptions(data || []);
+            const data = await apiClient.get(`/api/v1/doctor-schedule/exceptions${doctorId ? `?doctor_id=${doctorId}` : ''}`, { signal });
+            if (!signal?.aborted) setExceptions(data || []);
         } catch (error) {
-            console.error("Failed to load exceptions", error);
+            if (!signal?.aborted) console.error("Failed to load exceptions", error);
         }
-    };
+    }, [doctorId]);
+
+    useEffect(() => {
+        const controller = new AbortController();
+        fetchSchedule(controller.signal);
+        fetchExceptions(controller.signal);
+        return () => controller.abort();
+    }, [fetchSchedule, fetchExceptions]);
 
     const handleSaveWeekly = async () => {
         setIsSaving(true);
@@ -118,7 +125,7 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
 
     const updatePeriod = (dayIdx, periodIdx, field, value) => {
         const newDay = [...weeklySchedule[dayIdx]];
-        newDay[periodIdx][field] = value;
+        newDay[periodIdx] = { ...newDay[periodIdx], [field]: value };
         setWeeklySchedule({ ...weeklySchedule, [dayIdx]: newDay });
     };
 
@@ -160,7 +167,7 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
         try {
             await apiClient.delete(`/api/v1/doctor-schedule/exceptions/${id}`);
             fetchExceptions();
-        } catch (error) {
+        } catch {
             alert("Failed to delete.");
         }
     };

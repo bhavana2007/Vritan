@@ -30,6 +30,12 @@ EXTRACTION_SCHEMAS = {
             "medicines": [
                 {
                     "name": "string",
+                    "active_ingredients": ["string"],
+                    "strength": "string (e.g. 650 mg, 500 mg + 125 mg)",
+                    "dosage_form": "string (e.g. Tablet, Capsule, Syrup, Injection)",
+                    "release_mechanism": "string (e.g. IR, SR, XR, ER, EC, or null)",
+                    "route": "string (e.g. Oral, IV, Topical)",
+                    "prescribed_quantity": "integer or null",
                     "dosage": "string",
                     "frequency": "string (e.g. BD, TDS, OD, twice daily)",
                     "duration": "string (e.g. 5 days, 2 weeks)",

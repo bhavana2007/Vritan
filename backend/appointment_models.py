@@ -114,8 +114,29 @@ class Appointment(Base, AuditMixin):
     payment_status = Column(String(50), nullable=True, default='Unpaid')
     insurance_status = Column(String(50), nullable=True, default='N/A')
     
-    status = Column(String(50), nullable=False, default='Requested') # Requested, Confirmed, Checked-In, Waiting, Consultation Started, Prescription Generated, Lab Tests Ordered, Completed, Cancelled, Rescheduled, Missed
+    # Live routes use Confirmed -> In Progress -> Completed. See appointment_utils for older statuses.
+    status = Column(String(50), nullable=False, default='Requested')
     completed_at = Column(DateTime, nullable=True)
+
+    # Booked consultation location snapshot & change-confirmation tracking
+    booked_location_name = Column(String(255), nullable=True)
+    booked_branch_name = Column(String(255), nullable=True)
+    booked_department_name = Column(String(255), nullable=True)
+    booked_address = Column(Text, nullable=True)
+    booked_city = Column(String(100), nullable=True)
+    booked_district = Column(String(100), nullable=True)
+    booked_state = Column(String(100), nullable=True)
+    booked_pincode = Column(String(20), nullable=True)
+    booked_landmark = Column(String(255), nullable=True)
+    booked_latitude = Column(String(50), nullable=True)
+    booked_longitude = Column(String(50), nullable=True)
+    booked_google_place_id = Column(String(128), nullable=True)
+    booked_location_verified = Column(Boolean, default=False, nullable=False)
+    booked_location_updated_at = Column(DateTime, nullable=True)
+    location_change_status = Column(String(50), nullable=False, default="NONE")
+    location_change_notice = Column(Text, nullable=True)
+    location_changed_at = Column(DateTime, nullable=True)
+    location_confirmed_at = Column(DateTime, nullable=True)
     
     patient = relationship('Patient', foreign_keys=[patient_id])
     doctor = relationship('Doctor', foreign_keys=[doctor_id])

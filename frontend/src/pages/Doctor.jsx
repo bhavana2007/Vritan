@@ -172,6 +172,7 @@ function Doctor() {
     } catch (error) {
       setPatientRecords([]);
       setHasActiveAccess(false);
+      setViewerFile(null);
       setRecordsMessage(
         error instanceof Error
           ? error.message
@@ -203,9 +204,10 @@ function Doctor() {
         setHasActiveAccess(true);
         await loadApprovedRecords(uid);
       }
-      if (data.status === "expired" || data.status === "denied") {
+      if (data.status !== "approved") {
         setHasActiveAccess(false);
         setPatientRecords([]);
+        setViewerFile(null);
       }
     } catch {
       // Polling should stay quiet; direct actions surface errors.
@@ -250,10 +252,12 @@ function Doctor() {
     }
   }
 
+  useEffect(() => {
+    const url = viewerFile?.url;
+    return () => { if (url) URL.revokeObjectURL(url); };
+  }, [viewerFile]);
+
   function closeViewer() {
-    if (viewerFile?.url) {
-      window.URL.revokeObjectURL(viewerFile.url);
-    }
     setViewerFile(null);
   }
 
@@ -297,7 +301,7 @@ function Doctor() {
 
   return (
     <div className="med-page">
-      <SecureFileViewer file={viewerFile} onClose={closeViewer} />
+      <SecureFileViewer file={hasActiveAccess ? viewerFile : null} onClose={closeViewer} />
       <div className="med-shell max-w-3xl">
         <div className="med-topbar">
           <div className="flex min-w-0 items-center gap-3">

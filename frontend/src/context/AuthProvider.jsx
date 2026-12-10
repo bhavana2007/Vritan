@@ -1,12 +1,14 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
   adminAuthService,
   doctorAuthService,
   patientAuthService,
   labAuthService,
+  stakeholderGoogleService,
 } from "../services/authService";
 import { AuthContext } from "./authContext";
+import { accountApi } from "../services/accountService";
 
 const STORAGE_TOKEN = "medilocker_token";
 const STORAGE_USER = "medilocker_user";
@@ -43,10 +45,34 @@ export function AuthProvider({ children }) {
   });
 
   const logout = useCallback(() => {
+    if (localStorage.getItem("vritan_account_token")) {
+      void accountApi.post("/logout", {}).catch(() => {});
+    }
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // The browser may have already stopped speech during navigation.
+      }
+    }
     localStorage.removeItem(STORAGE_TOKEN);
     localStorage.removeItem(STORAGE_USER);
+    localStorage.removeItem("vritan_account_token");
     localStorage.removeItem("vritan_active_profile_id");
     setState({ bootstrapped: true, token: null, user: null, isAuthenticated: false, profiles: [], activeProfileId: null });
+  }, []);
+
+  useEffect(() => {
+    window.addEventListener("vritan:session-expired", logout);
+    return () => window.removeEventListener("vritan:session-expired", logout);
+  }, [logout]);
+
+  const updateUser = useCallback((expectedToken, changes) => {
+    const { token, user } = readStoredSession();
+    if (!token || token !== expectedToken) return;
+    const nextUser = { ...user, ...changes };
+    localStorage.setItem(STORAGE_USER, JSON.stringify(nextUser));
+    setState((previous) => previous.token === token ? { ...previous, user: nextUser } : previous);
   }, []);
 
   const switchProfile = useCallback((profileId) => {
@@ -58,11 +84,16 @@ export function AuthProvider({ children }) {
   }, []);
 
   const saveSession = useCallback((data) => {
+    if (!data?.access_token || !data?.user) throw new Error("The server did not return a sign-in session.");
     localStorage.setItem(STORAGE_TOKEN, data.access_token);
     localStorage.setItem(STORAGE_USER, JSON.stringify(data.user));
+    if (data.account_token) localStorage.setItem("vritan_account_token", data.account_token);
+    else localStorage.removeItem("vritan_account_token");
     const defaultProfileId = data.user?.profiles?.[0]?.id || null;
     if (defaultProfileId) {
       localStorage.setItem("vritan_active_profile_id", defaultProfileId);
+    } else {
+      localStorage.removeItem("vritan_active_profile_id");
     }
     setState((prevState) => ({
       ...prevState,
@@ -80,9 +111,13 @@ export function AuthProvider({ children }) {
     return saveSession(data);
   }, [saveSession]);
 
-  const loginPatientWithOtp = useCallback(async (mobile, otp) => {
-    const data = await patientAuthService.loginWithOtp(mobile, otp);
+  const loginPatientWithOtp = useCallback(async (mobile, verificationToken) => {
+    const data = await patientAuthService.loginWithOtp(mobile, verificationToken);
     return saveSession(data);
+  }, [saveSession]);
+
+  const registerPatient = useCallback(async (payload) => {
+    return saveSession(await patientAuthService.register(payload));
   }, [saveSession]);
 
   const loginLab = useCallback(async (email, password) => {
@@ -92,6 +127,16 @@ export function AuthProvider({ children }) {
 
   const loginAdmin = useCallback(async (email, password) => {
     const data = await adminAuthService.login(email, password);
+    return saveSession(data);
+  }, [saveSession]);
+
+  const loginWithGoogle = useCallback(async (firebaseIdToken, expectedRole) => {
+    const data = await stakeholderGoogleService.login(firebaseIdToken, expectedRole);
+    return saveSession(data);
+  }, [saveSession]);
+
+  const loginAdminWithGoogle = useCallback(async (firebaseIdToken) => {
+    const data = await adminAuthService.loginWithGoogle(firebaseIdToken);
     return saveSession(data);
   }, [saveSession]);
 
@@ -106,12 +151,17 @@ export function AuthProvider({ children }) {
       activeProfile,
       login,
       loginAdmin,
+      loginWithGoogle,
+      loginAdminWithGoogle,
       loginPatientWithOtp,
+      registerPatient,
       loginLab,
       logout,
       switchProfile,
+      updateUser,
+      saveSession,
     }),
-    [state, activeProfile, login, loginAdmin, loginPatientWithOtp, loginLab, logout, switchProfile],
+    [state, activeProfile, login, loginAdmin, loginWithGoogle, loginAdminWithGoogle, loginPatientWithOtp, registerPatient, loginLab, logout, switchProfile, updateUser, saveSession],
   );
 
   return (

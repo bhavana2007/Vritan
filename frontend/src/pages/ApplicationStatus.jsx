@@ -1,3 +1,4 @@
+import { API_BASE, stagingHeaders } from "../api";
 import { useState, useEffect, useRef } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 
@@ -199,7 +200,6 @@ export default function ApplicationStatus() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
   const lookup = async (id) => {
     const trimmed = (id || "").trim().toUpperCase();
@@ -211,7 +211,9 @@ export default function ApplicationStatus() {
     setError("");
     setData(null);
     try {
-      const res = await fetch(`${API_BASE}/application-status?app_id=${encodeURIComponent(trimmed)}`);
+      const res = await fetch(`${API_BASE}/application-status?app_id=${encodeURIComponent(trimmed)}`, {
+        headers: stagingHeaders("/application-status"), signal: AbortSignal.timeout(15000),
+      });
       const json = await res.json();
       if (!res.ok) {
         setError(json.detail || "Application not found. Please check your ID.");

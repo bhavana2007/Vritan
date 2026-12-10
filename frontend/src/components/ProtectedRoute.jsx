@@ -7,6 +7,7 @@ import { useAuth } from "../hooks/useAuth";
 const STAKEHOLDER_ROLES = [
   "doctor",
   "hospital_admin",
+  "branch_admin",
   "pharmacist",
   "government_authority",
   "lab_tech",
@@ -19,13 +20,14 @@ function ProtectedRoute({ children, allowedRoles, loginPath }) {
   const getLoginPath = () => {
     if (loginPath) return loginPath;
     if (!allowedRoles) return "/login";
-    if (allowedRoles.includes("admin")) return "/admin/login";
     if (allowedRoles.includes("doctor")) return "/login/doctor";
     if (allowedRoles.includes("hospital_admin")) return "/login/hospital";
+    if (allowedRoles.includes("branch_admin")) return "/login/branch_admin";
     if (allowedRoles.includes("pharmacist")) return "/login/pharmacy";
     if (allowedRoles.includes("government_authority")) return "/login/government";
     if (allowedRoles.includes("lab_tech")) return "/login/lab_tech";
     if (allowedRoles.includes("patient")) return "/login/patient";
+    if (allowedRoles.includes("admin")) return "/admin/login";
     return "/login";
   };
 

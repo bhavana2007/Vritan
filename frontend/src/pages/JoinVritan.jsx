@@ -160,6 +160,7 @@ function JoinVritan() {
           </div>
         </div>
 
+        <div className="mb-5 text-center"><Link to="/account/join" className="font-semibold text-teal-700 underline">Register with Google</Link></div>
         {/* Already Registered Sign In Bar */}
         <div className="text-center bg-white p-6 rounded-2xl border border-slate-200 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-4 max-w-4xl mx-auto">
           <div className="text-left">

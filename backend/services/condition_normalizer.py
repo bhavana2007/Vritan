@@ -3,6 +3,7 @@ Condition Normalizer Module
 Normalizes disease/condition names to standard ICD-friendly format
 """
 
+import re
 from typing import Dict, Set
 
 
@@ -126,19 +127,27 @@ class ConditionNormalizer:
         
         # Convert to title case
         condition = condition.strip().title()
-        
-        # Check abbreviation map
         condition_lower = condition.lower()
-        for abbr, full in ConditionNormalizer.ABBREVIATION_MAP.items():
-            if abbr.lower() in condition_lower:
-                return full
-        
-        # Apply spelling corrections
-        for wrong, correct in ConditionNormalizer.SPELLING_CORRECTIONS.items():
-            if wrong.lower() in condition_lower:
-                return correct
-        
-        return condition
+
+        # Exact abbreviation / spelling normalization first
+        if condition_lower in ConditionNormalizer.ABBREVIATION_MAP:
+            return ConditionNormalizer.ABBREVIATION_MAP[condition_lower]
+        if condition_lower in ConditionNormalizer.SPELLING_CORRECTIONS:
+            return ConditionNormalizer.SPELLING_CORRECTIONS[condition_lower]
+
+        # Word-boundary normalization preserves clinical qualifiers (never match "pe" inside "Upper")
+        normalized = condition
+        for abbr in sorted(ConditionNormalizer.ABBREVIATION_MAP, key=len, reverse=True):
+            full = ConditionNormalizer.ABBREVIATION_MAP[abbr]
+            pattern = r"(?<!\w)" + re.escape(abbr) + r"(?!\w)"
+            normalized = re.sub(pattern, full, normalized, flags=re.IGNORECASE)
+
+        for wrong in sorted(ConditionNormalizer.SPELLING_CORRECTIONS, key=len, reverse=True):
+            correct = ConditionNormalizer.SPELLING_CORRECTIONS[wrong]
+            pattern = r"(?<!\w)" + re.escape(wrong) + r"(?!\w)"
+            normalized = re.sub(pattern, correct, normalized, flags=re.IGNORECASE)
+
+        return normalized
     
     @staticmethod
     def normalize_conditions(conditions: list[str]) -> list[str]:

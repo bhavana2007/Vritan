@@ -1,22 +1,17 @@
-import React from "react";
-
-export function Sidebar({ activeTab, setActiveTab, role = "SUPER_ADMIN", user, onLogout }) {
-  const roleMenus = {
-    SUPER_ADMIN: [
-      { id: "dashboard", label: "Overview Dashboard", icon: "📊" },
-      { id: "verification", label: "Verification Center", icon: "🛡️" },
-      { id: "directories", label: "Stakeholders Index", icon: "👥" },
-      { id: "ai_analytics", label: "AI Analytics Logs", icon: "🤖" },
-      { id: "health", label: "System Health Info", icon: "⚡" },
-      { id: "audit_logs", label: "Security Audit Logs", icon: "📜" },
-      { id: "settings", label: "System Settings", icon: "⚙️" },
-    ],
-  };
-
-  const menuItems = roleMenus[role] || roleMenus.SUPER_ADMIN;
+export function Sidebar({ activeTab, setActiveTab, user, onLogout }) {
+  const menuItems = [
+    { id: "dashboard", label: "Overview", icon: "📊" },
+    { id: "verification", label: "Verification", icon: "🛡️" },
+    { id: "accounts", label: "Stakeholders", icon: "👥" },
+    { id: "organizations", label: "Organizations", icon: "🏥" },
+    { id: "audit", label: "Audit log", icon: "📜" },
+    { id: "integrity", label: "Data integrity", icon: "🔎" },
+    { id: "health", label: "System health", icon: "⚡" },
+    { id: "settings", label: "Settings", icon: "⚙️" },
+  ];
 
   return (
-    <aside className="w-64 bg-white border-r border-slate-200 flex flex-col h-screen shrink-0 font-sans text-slate-700">
+    <aside className="flex shrink-0 flex-col border-b border-slate-200 bg-white text-slate-700 lg:h-screen lg:w-64 lg:border-b-0 lg:border-r">
       <div className="p-6 border-b border-slate-200 flex items-center gap-3">
         <img src="/logo.png" alt="Vritan" className="h-9 w-9 object-contain" />
         <div>
@@ -25,18 +20,19 @@ export function Sidebar({ activeTab, setActiveTab, role = "SUPER_ADMIN", user, o
         </div>
       </div>
 
-      <nav className="flex-1 px-4 py-6 space-y-1.5 overflow-y-auto">
+      <nav aria-label="Governance" className="grid grid-cols-2 gap-1 px-4 py-3 sm:grid-cols-4 lg:block lg:flex-1 lg:space-y-1.5 lg:overflow-y-auto lg:py-6">
         {menuItems.map((item) => (
           <button
             key={item.id}
             onClick={() => setActiveTab(item.id)}
+            aria-current={activeTab === item.id ? "page" : undefined}
             className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-bold transition-all ${
               activeTab === item.id
                 ? "bg-blue-50 text-blue-800 border border-blue-200 shadow-sm"
                 : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
             }`}
           >
-            <span className="text-base">{item.icon}</span>
+            <span className="text-base" aria-hidden="true">{item.icon}</span>
             <span>{item.label}</span>
           </button>
         ))}
@@ -49,7 +45,7 @@ export function Sidebar({ activeTab, setActiveTab, role = "SUPER_ADMIN", user, o
           </div>
           <div className="min-w-0 flex-1">
             <p className="text-xs font-bold text-slate-900 truncate">Administrator</p>
-            <p className="text-[10px] text-slate-500 truncate">{user?.email || "admin@vritan.com"}</p>
+            <p className="text-[10px] text-slate-500 truncate">{user?.email}</p>
           </div>
         </div>
         <button

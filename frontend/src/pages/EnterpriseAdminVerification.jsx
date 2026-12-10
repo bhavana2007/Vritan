@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useCallback, useState } from "react";
 import { apiClient } from "../api/client";
 
 function EnterpriseAdminVerification() {
@@ -13,12 +13,22 @@ function EnterpriseAdminVerification() {
   const [loading, setLoading] = useState(true);
   const [actionReason, setActionReason] = useState("");
   const [processingId, setProcessingId] = useState(null);
+  const [downloadError, setDownloadError] = useState("");
 
-  useEffect(() => {
-    fetchData();
-  }, []);
+  async function downloadEvidence(document) {
+    setDownloadError("");
+    try {
+      const blob = await apiClient.downloadFile(`/admin/verification-document/hospital/${document.id}`);
+      const url = URL.createObjectURL(blob);
+      const link = Object.assign(window.document.createElement("a"), { href: url, download: document.type });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setDownloadError("This verification document could not be downloaded.");
+    }
+  }
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     try {
       setLoading(true);
       const [pendingRes, logsRes] = await Promise.all([
@@ -32,7 +42,11 @@ function EnterpriseAdminVerification() {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    fetchData();
+  }, [fetchData]);
 
   const handleOrgAction = async (orgType, orgId, action) => {
     setProcessingId(`${orgType}-${orgId}`);
@@ -135,6 +149,7 @@ function EnterpriseAdminVerification() {
             ) : (
               /* Organization List View */
               <div className="space-y-4">
+                {downloadError && <p role="alert" className="text-sm text-red-700">{downloadError}</p>}
                 {((activeTab === "hospitals" ? pendingData.hospitals :
                   activeTab === "pharmacies" ? pendingData.pharmacies :
                   activeTab === "government" ? pendingData.government_authorities :
@@ -151,6 +166,10 @@ function EnterpriseAdminVerification() {
                         </span>
                       </div>
                       <p className="text-xs text-slate-600">Email: <span className="font-semibold">{item.email}</span> • Registration #: <span className="font-mono font-bold">{item.reg_number || item.drug_license || item.license || "N/A"}</span></p>
+                      {item.verification_documents?.map((document) => (
+                        <button type="button" className="mr-3 text-sm text-blue-800 underline" key={document.id}
+                          onClick={() => downloadEvidence(document)}>{document.type.replaceAll("_", " ")}</button>
+                      ))}
                     </div>
 
                     <div className="flex items-center gap-2 w-full md:w-auto">

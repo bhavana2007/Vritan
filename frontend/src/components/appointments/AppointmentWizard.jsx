@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { appointmentsApi } from '../../api/appointments';
 import HospitalSearch from './HospitalSearch';
@@ -48,20 +48,19 @@ const AppointmentWizard = () => {
     const [doctorLoadError, setDoctorLoadError] = useState(null);
 
     useEffect(() => {
-        if (!doctorId) return;
-
-        // Skip fetch if doctor is already loaded in bookingData and matches the ID
-        const currentDoctorId = bookingData.doctor?.user_id || bookingData.doctor?.id;
-        if (currentDoctorId && String(currentDoctorId) === String(doctorId)) {
+        if (!doctorId) {
+            setIsLoadingDoctor(false);
+            setDoctorLoadError(null);
             return;
         }
+        let active = true;
 
         const fetchDoctor = async () => {
             setIsLoadingDoctor(true);
             setDoctorLoadError(null);
             try {
                 const doc = await appointmentsApi.getDoctorById(doctorId);
-                if (doc) {
+                if (active && doc) {
                     const mapEnumToBookingType = (pt) => {
                         if (pt === 'HOSPITAL') return 'Hospital';
                         if (pt === 'INDEPENDENT') return 'Independent Clinic';
@@ -98,15 +97,15 @@ const AppointmentWizard = () => {
                         setCurrentStepIndex(2);
                     }
                 }
-            } catch (err) {
-                console.error(err);
-                setDoctorLoadError("Failed to load doctor information.");
+            } catch {
+                if (active) setDoctorLoadError("Failed to load doctor information.");
             } finally {
-                setIsLoadingDoctor(false);
+                if (active) setIsLoadingDoctor(false);
             }
         };
 
         fetchDoctor();
+        return () => { active = false; };
     }, [doctorId]);
 
     if (isLoadingDoctor) {

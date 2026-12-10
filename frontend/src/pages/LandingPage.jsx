@@ -1,3 +1,4 @@
+import { API_BASE } from "../api";
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import Badge from "../components/ui/Badge";
@@ -123,7 +124,7 @@ export function LandingPage() {
 
     async function fetchPlatformSummary() {
       try {
-        const res = await fetch(`${import.meta.env.VITE_API_URL || "http://localhost:8000"}/public/platform-summary`);
+        const res = await fetch(`${API_BASE}/public/platform-summary`);
         if (!res.ok) throw new Error("Summary unavailable");
         const data = await res.json();
         setStats({

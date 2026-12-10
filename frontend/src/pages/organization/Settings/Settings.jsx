@@ -1,7 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../../../hooks/useAuth';
 import { organizationApi } from '../../../api/organizationApi';
+import AccountPasswordForm from '../../../components/AccountPasswordForm';
 import OrgAdminSidebar from '../../../components/OrgAdminSidebar';
+import StakeholderGoogleSecurity from '../../../components/StakeholderGoogleSecurity';
 
 const Settings = () => {
     const { user } = useAuth();
@@ -10,7 +12,7 @@ const Settings = () => {
     const [isSaving, setIsSaving] = useState(false);
     const [message, setMessage] = useState(null);
 
-    const orgVritanId = user?.organization_vritan_id;
+    const orgVritanId = user?.organization_vritan_id || user?.organization_id;
 
     useEffect(() => {
         const fetchProfile = async () => {
@@ -41,7 +43,7 @@ const Settings = () => {
         setIsSaving(true);
         setMessage(null);
         try {
-            await organizationApi.updateOrganizationProfile(orgVritanId, profile);
+            await organizationApi.updateOrganizationProfile(orgVritanId, { name: profile.name });
             setMessage({ type: 'success', text: 'Settings saved successfully.' });
         } catch (error) {
             setMessage({ type: 'error', text: error.message || 'Failed to update organization profile.' });
@@ -54,10 +56,12 @@ const Settings = () => {
         <div className="flex h-screen bg-[#F8FAFC] font-sans">
             <OrgAdminSidebar currentPage="settings" />
             
-            <div className="flex-1 flex flex-col overflow-y-auto ml-64 p-6 space-y-6 bg-gray-50 min-h-screen">
+            <div className="flex-1 flex flex-col overflow-y-auto md:ml-64 p-6 space-y-6 bg-gray-50 min-h-screen">
                 <header className="mb-6">
                     <h1 className="text-2xl font-bold text-gray-800">Organization Settings</h1>
                 </header>
+
+                {!orgVritanId && <p role="alert">No organization is assigned to this workspace.</p>}
 
                 {message && (
                     <div className={`p-4 rounded-xl border ${message.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'}`}>
@@ -65,7 +69,7 @@ const Settings = () => {
                     </div>
                 )}
 
-                <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+                {orgVritanId && <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
                     <div className="p-6 border-b border-gray-100">
                         <h2 className="text-lg font-medium text-gray-900">General Profile</h2>
                         <p className="text-sm text-gray-500 mt-1">Manage your organization's public information.</p>
@@ -76,8 +80,9 @@ const Settings = () => {
                         ) : (
                             <>
                                 <div>
-                                    <label className="block text-sm font-medium text-gray-700">Organization Name</label>
+                                    <label htmlFor="organization-name" className="block text-sm font-medium text-gray-700">Organization Name</label>
                                     <input 
+                                        id="organization-name"
                                         type="text" 
                                         name="name"
                                         value={profile.name} 
@@ -86,14 +91,8 @@ const Settings = () => {
                                     />
                                 </div>
                                 <div>
-                                    <label className="block text-sm font-medium text-gray-700">Registration Number</label>
-                                    <input 
-                                        type="text" 
-                                        name="registration_number"
-                                        value={profile.registration_number} 
-                                        onChange={handleChange}
-                                        className="mt-1 block w-full border border-gray-300 rounded-md shadow-sm py-2 px-3 focus:outline-none focus:ring-blue-500 focus:border-blue-500 sm:text-sm" 
-                                    />
+                                    <p className="text-sm font-medium text-gray-700">Registration Number</p>
+                                    <p className="mt-1 text-sm text-gray-700">{profile.registration_number || "—"}</p>
                                 </div>
                             </>
                         )}
@@ -106,6 +105,23 @@ const Settings = () => {
                         >
                             {isSaving ? 'Saving...' : 'Save Changes'}
                         </button>
+                    </div>
+                </div>}
+
+                <div className="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
+                    <div className="p-6 border-b border-gray-100">
+                        <h2 className="text-lg font-medium text-gray-900">Account &amp; Security</h2>
+                        <p className="text-sm text-gray-500 mt-1">Manage your password and Google sign-in method.</p>
+                    </div>
+                    <div className="p-6 grid gap-6 md:grid-cols-2">
+                        <div className="space-y-3">
+                            <h3 className="text-sm font-semibold text-gray-900">Password</h3>
+                            <AccountPasswordForm />
+                        </div>
+                        <div className="space-y-3">
+                            <h3 className="text-sm font-semibold text-gray-900">Google Sign-In</h3>
+                            <StakeholderGoogleSecurity />
+                        </div>
                     </div>
                 </div>
             </div>

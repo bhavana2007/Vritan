@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth } from "../../../hooks/useAuth";
 import OrgAdminSidebar from '../../../components/OrgAdminSidebar';
+import { hospitalHomeRoute } from '../../../homeRoute';
 import { organizationApi } from '../../../api/organizationApi';
 import { useNavigate } from 'react-router-dom';
 import ErrorBoundary from '../../../components/ErrorBoundary';
@@ -17,7 +18,7 @@ const AppointmentsContent = () => {
     const [searchQuery, setSearchQuery] = useState("");
     const [total, setTotal] = useState(0);
 
-    const orgVritanId = user?.organization_vritan_id || "demo-vritan-id";
+    const orgVritanId = user?.organization_vritan_id || user?.organization_id;
 
     useEffect(() => {
         async function fetchBranches() {
@@ -92,7 +93,7 @@ const AppointmentsContent = () => {
         <div className="flex h-screen bg-slate-50 font-sans">
             <OrgAdminSidebar currentPage="appointments" />
             
-            <div className="flex-1 flex flex-col overflow-hidden ml-64">
+            <div className="flex-1 flex flex-col overflow-hidden md:ml-64">
                 <header className="bg-slate-900 px-8 py-5 flex justify-between items-center shadow-md z-10 text-white">
                     <div>
                         <h1 className="text-2xl font-bold">Organization Appointments</h1>
@@ -118,7 +119,7 @@ const AppointmentsContent = () => {
                             <p className="text-sm text-slate-600">{error}</p>
                             <div className="pt-2">
                                 <button 
-                                    onClick={() => navigate("/org-admin/dashboard")}
+                                    onClick={() => navigate(hospitalHomeRoute)}
                                     className="px-6 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition"
                                 >
                                     Return to Dashboard

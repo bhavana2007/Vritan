@@ -18,9 +18,9 @@ class AuditRepository:
         """
         self.db = db
 
-    def log_event(self, audit_in: AuditLogCreate) -> AuditLog:
+    def log_event(self, audit_in: AuditLogCreate, *, commit: bool = True) -> AuditLog:
         """
-        Creates a new immutable audit log entry.
+        Creates an audit log entry.
         
         Args:
             audit_in (AuditLogCreate): Data for the audit log.
@@ -30,8 +30,9 @@ class AuditRepository:
         """
         db_audit = AuditLog(**audit_in.model_dump())
         self.db.add(db_audit)
-        self.db.commit()
-        self.db.refresh(db_audit)
+        if commit:
+            self.db.commit()
+            self.db.refresh(db_audit)
         return db_audit
 
     def get_logs_by_organization(self, org_id: int, skip: int = 0, limit: int = 100) -> List[AuditLog]:

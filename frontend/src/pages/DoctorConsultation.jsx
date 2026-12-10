@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useCallback, useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { apiClient } from '../api/client';
+import { ConsultationDiagnostics } from '../components/DiagnosticOrders';
 
 const DoctorConsultation = () => {
     const { appointmentUid } = useParams();
@@ -11,14 +12,13 @@ const DoctorConsultation = () => {
     const [appointment, setAppointment] = useState(null);
     const [patient, setPatient] = useState(null);
     const [records, setRecords] = useState([]);
-    const [prescriptions, setPrescriptions] = useState([]);
     const [accessRequest, setAccessRequest] = useState(null);
+    const refreshState = useRef({ id: 0 });
     
     // Clinical Notes
     const [chiefComplaint, setChiefComplaint] = useState("");
     const [diagnosis, setDiagnosis] = useState("");
     const [clinicalNotes, setClinicalNotes] = useState("");
-    const [labOrders, setLabOrders] = useState({ lipid: false, cbc: false, hba1c: false, esr: false });
     
     // AI Summary
     const [aiPrompt, setAiPrompt] = useState("");
@@ -27,52 +27,85 @@ const DoctorConsultation = () => {
     const [aiSources, setAiSources] = useState([]);
     
     // Document Viewer
-    const [viewingDocUrl, setViewingDocUrl] = useState(null);
+    const [viewingFile, setViewingFile] = useState(null);
+    const accessVersion = useRef(0);
 
-    // Initial Fetch & Polling
-    const fetchContext = async () => {
+    const clearPatientData = useCallback((consent) => {
+        setAccessRequest(consent);
+        setPatient(null);
+        setRecords([]);
+        accessVersion.current++;
+        setViewingFile(null);
+        setAiSummary(null);
+        setAiSources([]);
+    }, []);
+
+    const fetchContext = useCallback(async () => {
+        const refresh = refreshState.current;
+        const requestId = ++refresh.id;
         try {
-            // 1. Fetch appointment details
             const aptData = await apiClient.get('/api/v1/appointments/my-appointments');
             const currentApt = aptData.find(a => a.appointment_uid === appointmentUid || String(a.id) === appointmentUid);
-            if (!currentApt) {
-                console.error("Appointment not found");
+            if (requestId !== refresh.id) return;
+            setAppointment(currentApt || null);
+
+            const uid = currentApt?.patient_uid;
+            const consent = uid
+                ? await apiClient.get(`/doctor/patient/${encodeURIComponent(uid)}/access-status`)
+                : null;
+            if (requestId !== refresh.id) return;
+            if (consent?.status !== 'approved') {
+                clearPatientData(consent);
                 return;
             }
-            setAppointment(currentApt);
-            
-            // 2. Fetch patient profile
-            const patientData = await apiClient.get(`/doctor/patient/${currentApt.patient_id}/full-record`).catch(() => null);
-            if (patientData) {
-                setPatient(patientData);
-                
-                // 3. Fetch records if we have access
-                const recordsData = await apiClient.get(`/doctor/patient/${currentApt.patient_id}/medical-records`).catch(() => null);
-                if (recordsData) {
-                    setRecords(recordsData);
-                    setAccessRequest({ status: 'approved' });
-                } else {
-                    // Check access request status
-                    const accessData = await apiClient.get(`/doctor/access-requests`);
-                    const req = accessData?.find(r => r.patient_id === currentApt.patient_id && (r.status === 'pending' || r.status === 'approved'));
-                    setAccessRequest(req || null);
-                }
-                
-                const rxData = await apiClient.get(`/doctor/patient/${currentApt.patient_id}/prescriptions`).catch(() => []);
-                setPrescriptions(rxData);
-            }
+
+            const patientPath = `/doctor/patient/${currentApt.patient_id}`;
+            const [patientData, recordsData] = await Promise.all([
+                apiClient.get(`${patientPath}/full-record`),
+                apiClient.get(`${patientPath}/medical-records`),
+            ]);
+            if (requestId !== refresh.id) return;
+            setPatient(patientData);
+            setRecords(recordsData);
+            setAccessRequest(consent);
         } catch (err) {
+            if (requestId !== refresh.id) return;
+            clearPatientData(null);
             console.error("Failed to fetch context", err);
         } finally {
-            setIsLoading(false);
+            if (requestId === refresh.id) setIsLoading(false);
         }
-    };
+    }, [appointmentUid, clearPatientData]);
 
     useEffect(() => {
+        const refresh = refreshState.current;
+        setIsLoading(true);
+        clearPatientData(null);
         fetchContext();
         const interval = setInterval(fetchContext, 5000);
-        return () => clearInterval(interval);
-    }, [appointmentUid]);
+        return () => {
+            clearInterval(interval);
+            refresh.id++;
+        };
+    }, [clearPatientData, fetchContext]);
+
+    useEffect(() => {
+        const url = viewingFile?.url;
+        return () => { if (url) URL.revokeObjectURL(url); };
+    }, [viewingFile]);
+
+    const viewDocument = async (record) => {
+        const version = accessVersion.current;
+        try {
+            const blob = await apiClient.downloadFile(record.file_url);
+            if (accessVersion.current === version) {
+                setViewingFile({ url: URL.createObjectURL(blob), type: blob.type });
+            }
+        } catch (error) {
+            if (error.status === 403) fetchContext();
+            else alert(error.message || 'Unable to open document.');
+        }
+    };
 
     // Actions
     const handleRequestAccess = async () => {
@@ -98,11 +131,13 @@ const DoctorConsultation = () => {
 
     const handleGenerateAiSummary = async () => {
         if (!aiPrompt.trim() || !appointment?.patient_id) return;
+        const version = accessVersion.current;
         setIsGeneratingAi(true);
         try {
             const res = await apiClient.post(`/doctor/patient/${appointment.patient_id}/ai-summary`, {
                 prompt: aiPrompt
             });
+            if (accessVersion.current !== version) return;
             setAiSummary(res.summary);
             setAiSources(res.sources || []);
         } catch (error) {
@@ -119,8 +154,7 @@ const DoctorConsultation = () => {
                 appointmentUid,
                 chief_complaint: chiefComplaint,
                 diagnosis,
-                clinical_notes: clinicalNotes,
-                labOrders
+                clinical_notes: clinicalNotes
             };
             localStorage.setItem(`consultation_${appointmentUid}`, JSON.stringify(consultationData));
 
@@ -206,14 +240,15 @@ const DoctorConsultation = () => {
                             </div>
                         </div>
 
-                        <div className="pt-4 border-t border-slate-200 mt-6 flex justify-end">
+                        {hasAccess && <ConsultationDiagnostics key={appointmentUid} appointmentId={appointmentUid} />}
+                        {appointment.status !== "Completed" && <div className="pt-4 border-t border-slate-200 mt-6 flex justify-end">
                             <button 
                                 onClick={handleCompleteConsultation}
                                 className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition-all"
                             >
                                 Complete Consultation & Open Prescription Builder &rarr;
                             </button>
-                        </div>
+                        </div>}
                     </div>
                 </div>
 
@@ -225,6 +260,7 @@ const DoctorConsultation = () => {
                             <h3 className="text-lg font-bold text-slate-800 mb-2">Access Restricted</h3>
                             <p className="text-slate-500 text-sm mb-6">You need patient approval to view their medical records and generate AI summaries.</p>
                             
+                            {accessRequest?.status === 'revoked' && <p className="mb-4 text-sm text-rose-700">Patient revoked access.</p>}
                             {accessRequest?.status === 'pending' ? (
                                 <button className="px-6 py-2 bg-amber-500 text-white font-bold rounded-full opacity-70 cursor-not-allowed">
                                     Access Pending Approval...
@@ -279,7 +315,7 @@ const DoctorConsultation = () => {
                                                         <p className="text-xs text-slate-500">{new Date(record.uploaded_at).toLocaleDateString()}</p>
                                                     </div>
                                                     <button 
-                                                        onClick={() => setViewingDocUrl(record.file_url)}
+                                                        onClick={() => viewDocument(record)}
                                                         className="text-xs font-bold text-blue-600 hover:underline"
                                                     >
                                                         View Document
@@ -316,18 +352,18 @@ const DoctorConsultation = () => {
             </main>
 
             {/* Document Viewer Modal */}
-            {viewingDocUrl && (
+            {hasAccess && viewingFile && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
                     <div className="bg-white rounded-xl shadow-2xl flex flex-col w-full max-w-4xl h-full max-h-[90vh]">
                         <div className="flex justify-between items-center p-4 border-b">
                             <h3 className="font-bold text-slate-800">Document Viewer</h3>
-                            <button onClick={() => setViewingDocUrl(null)} className="text-slate-500 hover:text-slate-800 font-bold text-xl">&times;</button>
+                            <button onClick={() => setViewingFile(null)} className="text-slate-500 hover:text-slate-800 font-bold text-xl">&times;</button>
                         </div>
                         <div className="flex-1 p-4 bg-slate-100 overflow-auto flex justify-center">
-                            {viewingDocUrl.toLowerCase().endsWith('.pdf') ? (
-                                <iframe src={viewingDocUrl} className="w-full h-full border-0" title="PDF Document" />
+                            {viewingFile.type === 'application/pdf' ? (
+                                <iframe src={viewingFile.url} className="w-full h-full border-0" title="PDF Document" />
                             ) : (
-                                <img src={viewingDocUrl} alt="Medical Document" className="max-w-full max-h-full object-contain" />
+                                <img src={viewingFile.url} alt="Medical Document" className="max-w-full max-h-full object-contain" />
                             )}
                         </div>
                     </div>

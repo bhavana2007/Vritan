@@ -1,5 +1,5 @@
-import React from "react";
-import { useLocation, useNavigate } from "react-router-dom";
+import PrivateAvatar from "./PrivateAvatar";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import NotificationBell from "./NotificationBell";
 
@@ -50,6 +50,12 @@ const Icons = {
     <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 5l7 7-7 7M5 5l7 7-7 7" />
     </svg>
+  ),
+  locations: (
+    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+    </svg>
   )
 };
 
@@ -68,8 +74,10 @@ function PatientSidebar({ currentPage, isCollapsed, onToggleCollapse }) {
   const menuItems = [
     { id: "dashboard", label: "Dashboard", path: "/dashboard", icon: "dashboard" },
     { id: "appointments", label: "Appointments", path: "/dashboard/appointments", icon: "appointments" },
+    { id: "locations", label: "Care Locations", path: "/dashboard/locations", icon: "locations" },
     { id: "records", label: "Medical Records", path: "/dashboard/records", icon: "records" },
     { id: "prescriptions", label: "Prescriptions", path: "/dashboard/prescriptions", icon: "prescriptions" },
+    { id: "diagnostics", label: "Diagnostic tests", path: "/dashboard/diagnostics", icon: "records" },
   ];
 
   return (
@@ -131,6 +139,7 @@ function PatientSidebar({ currentPage, isCollapsed, onToggleCollapse }) {
             </button>
           );
         })}
+        <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">Account and workspaces</Link>
       </nav>
 
       {/* Footer / Profile Section */}
@@ -151,7 +160,7 @@ function PatientSidebar({ currentPage, isCollapsed, onToggleCollapse }) {
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-full bg-blue-50 border border-blue-200 shadow-sm flex items-center justify-center text-blue-700 font-bold overflow-hidden flex-shrink-0">
                 {user?.profile_image_url ? (
-                  <img src={`${import.meta.env.VITE_API_URL || "http://localhost:8000"}${user.profile_image_url}`} alt="Profile" className="w-full h-full object-cover" />
+                  <PrivateAvatar src={user.profile_image_url} alt="Profile" className="w-full h-full object-cover" />
                 ) : (
                   (activeProfile?.full_name || patientName).charAt(0).toUpperCase()
                 )}

@@ -61,7 +61,7 @@ const OrgAdminAnalytics = () => {
         <div className="flex h-screen bg-[#F8FAFC] font-sans">
             <OrgAdminSidebar currentPage="analytics" />
             
-            <div className="flex-1 flex flex-col overflow-hidden ml-64">
+            <div className="flex-1 flex flex-col overflow-hidden md:ml-64">
                 <header className="bg-white border-b border-slate-200 px-8 py-5 flex justify-between items-center z-10">
                     <div>
                         <h1 className="text-xl font-bold text-slate-900">Analytics Dashboard</h1>

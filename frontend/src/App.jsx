@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Navigate, Routes, Route } from "react-router-dom";
 import ErrorBoundary from "./components/ErrorBoundary";
 import LandingPage from "./pages/LandingPage";
 import DoctorRegister from "./pages/DoctorRegister";
@@ -8,8 +8,6 @@ import { AuthProvider } from "./context/AuthProvider";
 import Admin from "./pages/Admin";
 
 import AdminLogin from "./pages/AdminLogin";
-import Dashboard from "./pages/Dashboard";
-import Doctor from "./pages/Doctor";
 import DoctorDashboard from "./pages/DoctorDashboard";
 import DoctorPatients from "./pages/DoctorPatients";
 import DoctorPatientRecord from "./pages/DoctorPatientRecord";
@@ -24,17 +22,12 @@ import DoctorAnalytics from "./pages/DoctorAnalytics";
 import DoctorSettings from "./pages/DoctorSettings";
 import DoctorNotifications from "./pages/DoctorNotifications";
 import Login from "./pages/Login";
-import PatientPrescriptions from "./pages/PatientPrescriptions";
-import PatientProfile from "./pages/PatientProfile";
-import PatientSettings from "./pages/PatientSettings";
-import PatientNotifications from "./pages/PatientNotifications";
 import Register from "./pages/Register";
 import PatientRegister from "./pages/PatientRegister";
 import HospitalRegister from "./pages/HospitalRegister";
 import ApplicationStatus from "./pages/ApplicationStatus";
 import SetupPassword from "./pages/SetupPassword";
 import Upload from "./pages/Upload";
-import PatientAppointments from "./pages/PatientAppointments";
 import LabDashboard from "./pages/LabDashboard";
 import LabPatientSearch from "./pages/LabPatientSearch";
 import LabUploadReport from "./pages/LabUploadReport";
@@ -43,11 +36,10 @@ import LabProfile from "./pages/LabProfile";
 import LabSettings from "./pages/LabSettings";
 import LabNotifications from "./pages/LabNotifications";
 import LabQueue from "./pages/LabQueue";
-import SampleCollection from "./pages/SampleCollection";
-import LabResultWorkspace from "./pages/LabResultWorkspace";
 import PharmacyDashboard from "./pages/PharmacyDashboard";
 import ManualPrescriptionEntry from "./pages/ManualPrescriptionEntry";
-import OrgAdminDashboard from "./pages/OrgAdminDashboard";
+import HospitalDashboard from "./pages/HospitalDashboard";
+import { hospitalHomeRoute } from "./homeRoute";
 import HospitalBranches from "./pages/HospitalBranches";
 import HospitalDepartments from "./pages/HospitalDepartments";
 import HospitalDoctors from "./pages/HospitalDoctors";
@@ -60,14 +52,17 @@ import OrgAdminLaboratories from "./pages/organization/Laboratories/Laboratories
 import OrgAdminPharmacies from "./pages/organization/Pharmacies/Pharmacies";
 import OrgAdminMedicalRecords from "./pages/organization/MedicalRecords/MedicalRecords";
 import OrgAdminAnalytics from "./pages/organization/Analytics/Analytics";
+import HospitalOrganizationSettings from "./pages/organization/Settings/Settings";
 import NotificationCenter from "./pages/NotificationCenter";
 import GovernmentDashboard from "./pages/GovernmentDashboard";
 import JoinVritan from "./pages/JoinVritan";
-import { getPatientRoutes } from "./routes/patientRoutes";
+import PatientRoutes from "./routes/patientRoutes";
 import PrescriptionVerificationPublic from "./pages/PrescriptionVerificationPublic";
 import VoiceAssistant from "./components/VoiceAgent/VoiceAssistant";
-import BranchAdminDashboard from "./pages/branch-admin/BranchAdminDashboard";
 import DoctorTransferConfirm from "./pages/DoctorTransferConfirm";
+import StagingEnrollment from "./components/StagingEnrollment";
+import Account from "./pages/Account";
+import AccountApplication from "./pages/AccountApplication";
 
 function App() {
   return (
@@ -80,12 +75,17 @@ function App() {
             <Route path="/login" element={<Login />} />
             <Route path="/login/:role" element={<Login />} />
             <Route path="/join" element={<JoinVritan />} />
-            <Route path="/register" element={<Register />} />
-            <Route path="/register/patient" element={<PatientRegister />} />
-            <Route path="/register/doctor" element={<DoctorRegister />} />
-            <Route path="/register/hospital" element={<HospitalRegister />} />
-            <Route path="/register/:role" element={<Register />} />
-            <Route path="/application-status" element={<ApplicationStatus />} />
+            <Route path="/account" element={<Account />} />
+            <Route element={<StagingEnrollment />}>
+              <Route path="/account/join" element={<Account enrollment />} />
+              <Route path="/account/apply/:role" element={<AccountApplication />} />
+              <Route path="/register" element={<Register />} />
+              <Route path="/register/patient" element={<PatientRegister />} />
+              <Route path="/register/doctor" element={<DoctorRegister />} />
+              <Route path="/register/hospital" element={<HospitalRegister />} />
+              <Route path="/register/:role" element={<Register />} />
+              <Route path="/application-status" element={<ApplicationStatus />} />
+            </Route>
             <Route path="/setup-password" element={<SetupPassword />} />
             <Route path="/admin/login" element={<AdminLogin />} />
             <Route
@@ -98,7 +98,7 @@ function App() {
             />
             
             {/* Modularized Patient Routes */}
-            {getPatientRoutes()}
+            <Route path="/dashboard/*" element={<PatientRoutes />} />
             
             <Route
               path="/voice"
@@ -319,7 +319,7 @@ function App() {
               path="/lab/collection"
               element={
                 <ProtectedRoute allowedRoles={["lab_tech"]}>
-                  <SampleCollection />
+                  <LabQueue />
                 </ProtectedRoute>
               }
             />
@@ -327,7 +327,7 @@ function App() {
               path="/lab/results"
               element={
                 <ProtectedRoute allowedRoles={["lab_tech"]}>
-                  <LabResultWorkspace />
+                  <LabQueue />
                 </ProtectedRoute>
               }
             />
@@ -347,15 +347,22 @@ function App() {
                 </ProtectedRoute>
               }
             />
-            {/* Organization Admin Portal */}
+            {/* Hospital Portal */}
             <Route
-              path="/org-admin/dashboard"
+              path={hospitalHomeRoute}
               element={
-                <ProtectedRoute allowedRoles={["hospital_admin", "admin"]}>
-                  <OrgAdminDashboard />
+                <ProtectedRoute allowedRoles={["hospital_admin", "branch_admin", "admin"]}>
+                  <HospitalDashboard />
                 </ProtectedRoute>
               }
             />
+            <Route path="/org-admin/dashboard" element={<Navigate to={hospitalHomeRoute} replace />} />
+            <Route path="/branch-admin/dashboard" element={<Navigate to={hospitalHomeRoute} replace />} />
+            <Route path="/org-admin/settings" element={
+              <ProtectedRoute allowedRoles={["hospital_admin", "admin"]}>
+                <HospitalOrganizationSettings />
+              </ProtectedRoute>
+            } />
             <Route
               path="/org-admin/staff"
               element={
@@ -367,7 +374,7 @@ function App() {
             <Route
               path="/org-admin/branches"
               element={
-                <ProtectedRoute allowedRoles={["hospital_admin", "admin"]}>
+                <ProtectedRoute allowedRoles={["hospital_admin", "branch_admin", "admin"]}>
                   <HospitalBranches />
                 </ProtectedRoute>
               }
@@ -407,7 +414,7 @@ function App() {
             <Route
               path="/org-admin/appointments"
               element={
-                <ProtectedRoute allowedRoles={["hospital_admin", "admin"]}>
+                <ProtectedRoute allowedRoles={["hospital_admin", "branch_admin", "admin"]}>
                   <OrgAdminAppointments />
                 </ProtectedRoute>
               }
@@ -415,7 +422,7 @@ function App() {
             <Route
               path="/org-admin/patients"
               element={
-                <ProtectedRoute allowedRoles={["hospital_admin", "admin"]}>
+                <ProtectedRoute allowedRoles={["hospital_admin", "branch_admin", "admin"]}>
                   <OrgAdminPatients />
                 </ProtectedRoute>
               }
@@ -423,7 +430,7 @@ function App() {
             <Route
               path="/org-admin/laboratories"
               element={
-                <ProtectedRoute allowedRoles={["hospital_admin", "admin"]}>
+                <ProtectedRoute allowedRoles={["hospital_admin", "branch_admin", "admin"]}>
                   <OrgAdminLaboratories />
                 </ProtectedRoute>
               }
@@ -449,15 +456,6 @@ function App() {
               element={
                 <ProtectedRoute allowedRoles={["hospital_admin", "admin"]}>
                   <OrgAdminAnalytics />
-                </ProtectedRoute>
-              }
-            />
-            {/* Branch Admin Portal */}
-            <Route
-              path="/branch-admin/dashboard"
-              element={
-                <ProtectedRoute allowedRoles={["branch_admin", "admin"]}>
-                  <BranchAdminDashboard />
                 </ProtectedRoute>
               }
             />

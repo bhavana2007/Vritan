@@ -1,53 +1,91 @@
-import zoneinfo
-from datetime import datetime, date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
 from sqlalchemy.orm import Session
 
-IST = zoneinfo.ZoneInfo("Asia/Kolkata")
+from appointment_models import Appointment, AppointmentSlot
 
-def get_current_ist_time():
+IST = ZoneInfo("Asia/Kolkata")
+STARTABLE_STATUSES = ("Confirmed", "Booked", "Checked-In", "Waiting")
+CANCELLABLE_STATUSES = ("Confirmed", "Requested", "Booked")
+IN_CONSULTATION_STATUSES = (
+    "In Progress", "Consultation Started", "Prescription Generated", "Lab Tests Ordered"
+)
+MISSABLE_STATUSES = (*STARTABLE_STATUSES, "Requested", "Rescheduled")
+
+
+def get_current_ist_time() -> datetime:
     return datetime.now(IST)
 
-def is_appointment_past(slot_date: date, end_time_str: str) -> bool:
-    """Check if the appointment slot end time has passed in IST."""
-    if not slot_date or not end_time_str:
-        return False
-        
-    try:
-        dt_str = f"{slot_date.strftime('%Y-%m-%d')} {end_time_str}"
+
+def slot_time(slot_date: date, time: str) -> datetime | None:
+    if not slot_date or not time:
+        return None
+    for time_format in ("%H:%M", "%I:%M %p"):
         try:
-            slot_end_dt = datetime.strptime(dt_str, "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+            parsed = datetime.strptime(time, time_format).time()
+            return datetime.combine(slot_date, parsed, tzinfo=IST)
         except ValueError:
-            slot_end_dt = datetime.strptime(dt_str, "%Y-%m-%d %I:%M %p").replace(tzinfo=IST)
-            
-        current_time = get_current_ist_time()
-        return slot_end_dt < current_time
-    except Exception as e:
-        print(f"Error parsing date/time for past check: {e}")
+            continue
+    return None
+
+
+def appointment_slot_end(appointment: Appointment, slot: AppointmentSlot | None) -> datetime | None:
+    if not slot or slot.is_deleted or slot.doctor_id != appointment.doctor_id:
+        return None
+    start = slot_time(slot.date, slot.start_time)
+    end = slot_time(slot.date, slot.end_time)
+    return end if start and end and start < end else None
+
+
+def can_start_appointment(appointment: Appointment, slot: AppointmentSlot | None, now: datetime) -> bool:
+    end = appointment_slot_end(appointment, slot)
+    return bool(appointment.status in STARTABLE_STATUSES and end and end.date() == now.date() and now < end)
+
+
+def can_cancel_appointment(appointment: Appointment, slot: AppointmentSlot | None, now: datetime) -> bool:
+    end = appointment_slot_end(appointment, slot)
+    return bool(appointment.status in CANCELLABLE_STATUSES and end and now < end)
+
+
+def has_eligible_appointment(db: Session, patient_id: int, doctor_id: int) -> bool:
+    now = get_current_ist_time()
+    appointments = db.query(Appointment, AppointmentSlot).join(
+        AppointmentSlot, AppointmentSlot.id == Appointment.slot_id
+    ).filter(
+        Appointment.patient_id == patient_id,
+        Appointment.doctor_id == doctor_id,
+        Appointment.is_deleted.is_(False),
+        Appointment.status.in_((*STARTABLE_STATUSES, *IN_CONSULTATION_STATUSES)),
+        AppointmentSlot.doctor_id == doctor_id,
+        AppointmentSlot.is_deleted.is_(False),
+        AppointmentSlot.date >= now.date(),
+    )
+    for appointment, slot in appointments:
+        end = appointment_slot_end(appointment, slot)
+        if not end:
+            continue
+        if appointment.status in IN_CONSULTATION_STATUSES:
+            if slot.date == now.date():
+                return True
+        elif now < end:
+            return True
+    return False
+
+
+def sync_appointment_status(db: Session, appointment: Appointment, slot: AppointmentSlot | None) -> bool:
+    """Persist a missed appointment without overwriting a concurrent transition."""
+    if appointment.status not in MISSABLE_STATUSES:
+        return False
+    end = appointment_slot_end(appointment, slot)
+    if not end or get_current_ist_time() < end:
         return False
 
-def sync_appointment_status(appointment, slot) -> bool:
-    """
-    If the appointment is in a pre-start state (Confirmed/Booked/Requested)
-    but the slot time has passed, mark it as Missed.
-    Returns True if the status was changed, False otherwise.
-    """
-    # 1. Terminal states remain terminal
-    if appointment.status in ["Cancelled", "Completed", "Missed"]:
-        return False
-        
-    # 2. In Progress: If it's from a past day, auto-complete it. Otherwise leave it.
-    if appointment.status == "In Progress":
-        if slot and slot.date:
-            if slot.date < get_current_ist_time().date():
-                appointment.status = "Completed"
-                return True
-        return False
-        
-    # 3. Pre-consultation states + appointment end time passed -> Missed
-    if appointment.status in ["Confirmed", "Booked", "Requested", "Checked-In", "Waiting", "Rescheduled"]:
-        if slot and slot.date and slot.end_time:
-            if is_appointment_past(slot.date, slot.end_time):
-                appointment.status = "Missed"
-                return True
-    
-    return False
+    changed = db.query(Appointment).filter(
+        Appointment.id == appointment.id,
+        Appointment.status == appointment.status,
+        Appointment.is_deleted.is_(False),
+    ).update({Appointment.status: "Missed"}, synchronize_session=False)
+    if changed:
+        db.refresh(appointment)
+    return bool(changed)

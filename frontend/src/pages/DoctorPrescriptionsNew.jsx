@@ -4,6 +4,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { API_BASE, parseFastApiDetail } from "../api";
 import { useAuth } from "../hooks/useAuth";
 import DoctorSidebar from "../components/DoctorSidebar";
+import { medicinesApi } from "../api/medicines";
 
 function formatDate(value) {
   if (!value) return "Not provided";
@@ -48,6 +49,35 @@ function DoctorPrescriptions() {
   const [selectedPrescription, setSelectedPrescription] = useState(null);
   const [viewMode, setViewMode] = useState("list");
   const [toast, setToast] = useState(null);
+  const [altRequests, setAltRequests] = useState([]);
+  const [reviewReasons, setReviewReasons] = useState({});
+  const [reviewBusyUid, setReviewBusyUid] = useState(null);
+
+  const fetchAltRequests = useCallback(async () => {
+    if (!token) return;
+    try {
+      const res = await medicinesApi.listAlternativeRequests({ status_filter: "PENDING_REVIEW" });
+      setAltRequests(res?.data?.items || res?.items || []);
+    } catch {
+      // Optional queue
+    }
+  }, [token]);
+
+  const handleReviewAlt = async (requestUid, decision) => {
+    setReviewBusyUid(requestUid);
+    try {
+      await medicinesApi.reviewAlternativeRequest(requestUid, {
+        decision,
+        reason: reviewReasons[requestUid] || `${decision} by prescribing/consented doctor`,
+      });
+      setToast({ type: "success", message: `Substitution request ${decision.toLowerCase()}.` });
+      await fetchAltRequests();
+    } catch (err) {
+      setToast({ type: "danger", message: err?.message || "Failed to review substitution request." });
+    } finally {
+      setReviewBusyUid(null);
+    }
+  };
   const routeMode = searchParams.get("mode");
   const effectiveViewMode = routeMode === "create" ? "create" : viewMode;
 
@@ -86,7 +116,8 @@ function DoctorPrescriptions() {
 
   useEffect(() => {
     fetchPrescriptions();
-  }, [fetchPrescriptions]);
+    fetchAltRequests();
+  }, [fetchPrescriptions, fetchAltRequests]);
 
   useEffect(() => {
     if (!toast) return undefined;
@@ -375,6 +406,66 @@ function DoctorPrescriptions() {
                 ))}
               </div>
             ) : null}
+
+            {altRequests.length > 0 && (
+              <div className="mt-8 bg-white rounded-2xl border border-amber-200 p-6 shadow-sm space-y-4">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    Patient Medicine Alternative Review Queue ({altRequests.length})
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Original prescriptions remain unchanged until you approve or reject each patient-consented substitution request.
+                  </p>
+                </div>
+                <div className="space-y-3">
+                  {altRequests.map((req) => (
+                    <div key={req.request_uid} className="p-4 rounded-xl border border-slate-200 bg-slate-50 space-y-2">
+                      <div className="flex flex-wrap justify-between items-start gap-2">
+                        <div>
+                          <p className="text-sm font-bold text-slate-900">
+                            {req.original_medicine_name} &rarr; {req.proposed_product_name}
+                          </p>
+                          <p className="text-xs text-slate-600">
+                            {req.proposed_manufacturer || "Verified Manufacturer"} · Request ID: {req.request_uid}
+                          </p>
+                          {req.patient_notes && (
+                            <p className="text-xs text-slate-500 mt-1 italic">Patient note: {req.patient_notes}</p>
+                          )}
+                        </div>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-xs font-bold">
+                          {req.status}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-2 items-center pt-1">
+                        <input
+                          type="text"
+                          value={reviewReasons[req.request_uid] || ""}
+                          onChange={(e) => setReviewReasons({ ...reviewReasons, [req.request_uid]: e.target.value })}
+                          placeholder="Clinical review reason / counselling note..."
+                          className="flex-1 min-w-[200px] px-3 py-1.5 border border-slate-300 rounded-lg text-xs bg-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={reviewBusyUid === req.request_uid}
+                          onClick={() => handleReviewAlt(req.request_uid, "APPROVED")}
+                          className="px-3 py-1.5 bg-emerald-600 text-white rounded-lg text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewBusyUid === req.request_uid}
+                          onClick={() => handleReviewAlt(req.request_uid, "REJECTED")}
+                          className="px-3 py-1.5 bg-red-600 text-white rounded-lg text-xs font-bold hover:bg-red-700 disabled:opacity-50"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </main>

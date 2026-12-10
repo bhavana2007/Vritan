@@ -1,3 +1,4 @@
+from settings import local_debug
 import json
 import secrets
 from pathlib import Path
@@ -5,10 +6,14 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
-from sqlalchemy import func, or_
+from sqlalchemy import func, inspect, or_
 from sqlalchemy.orm import Session
 
 from database import get_db
+from lab_models import DIAGNOSTIC_REPORT_TYPE, DiagnosticAssignment, LabOrder
+from services.audit_service import log_privacy_event
+from services.private_files import persist_processed, private_file, resolve_upload, validate_document_signature
+from settings import hosted, upload_workspace
 from models import AccessRequest, Doctor, Laboratory, LabTechnician, MedicalRecord, Patient, User as UserModel
 from schemas import (
     LabDashboardStats,
@@ -19,11 +24,12 @@ from schemas import (
 )
 from security import InvalidTokenError, create_access_token, decode_access_token, verify_password
 from services.gemini_service import structure_medical_text
+from services.provider_budget import allow_staging_document
 from services.ocr_service import extract_text_from_file
 
 router = APIRouter(prefix="/lab", tags=["lab"])
 
-UPLOAD_DIR = Path(__file__).resolve().parents[1] / "uploads"
+UPLOAD_DIR = upload_workspace()
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10MB
 ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
 
@@ -81,7 +87,7 @@ def _current_user_from_token(
         ) from None
     
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
-    if not user:
+    if not user or user.role != "lab_tech" or payload.get("role") != user.role:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User account not found",
@@ -122,6 +128,8 @@ def _current_user_from_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Laboratory technician profile not found",
         )
+    if not tech.is_active or not tech.laboratory.is_active:
+        raise HTTPException(status_code=403, detail="Laboratory account is inactive")
     return tech
 
 
@@ -202,7 +210,7 @@ def _medical_record_public(record: MedicalRecord) -> MedicalRecordPublic:
     return MedicalRecordPublic(
         id=record.id,
         record_type=record.record_type,
-        file_url=f"/records/{record.id}/file",
+        file_url=f"/lab/reports/{record.id}/file",
         original_filename=record.original_filename,
         display_title=doc_title,
         uploaded_at=record.uploaded_at,
@@ -247,7 +255,7 @@ def lab_login(payload: LabLoginRequest, db: Session = Depends(get_db)):
     
     # Get user
     user = db.query(UserModel).filter(UserModel.id == tech.user_id).first()
-    if not user or not verify_password(payload.password, user.password):
+    if not user or user.role != "lab_tech" or not verify_password(payload.password, user.password):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
@@ -289,22 +297,17 @@ def lab_login(payload: LabLoginRequest, db: Session = Depends(get_db)):
             detail="Your account is not approved.",
         )
 
-    token = create_access_token(
-        user_id=user.id,
-        role="lab_tech",
-        email=tech.email,
-        mobile="",
-        is_verified=True,
-    )
+    if not tech.is_active or not tech.laboratory.is_active or (
+        tech.laboratory.verification_status or ""
+    ).upper() not in {"APPROVED", "VERIFIED"}:
+        raise HTTPException(status_code=403, detail="An active, approved laboratory account is required")
 
-    user_public = {
-        "id": user.id,
-        "role": user.role,
-        "name": tech.full_name,
-    }
+    from routers.auth import _login_response_for_user
 
-    return {"access_token": token, "user": user_public}
-
+    session = _login_response_for_user(user, db)
+    session.user.name = tech.full_name
+    session.user.email = tech.email
+    return session
 
 
 @router.get("/me", response_model=LabTechnicianPublic)
@@ -331,14 +334,13 @@ def search_patients(
     if not query_str:
         return []
     
-    # Search by UID, Phone, or Name
-    patients = db.query(Patient).filter(
+    patients = _lab_patients(db, tech).filter(
         or_(
             Patient.patient_uid == query_str,
             Patient.mobile == query_str,
             Patient.full_name.like(f"%{query_str}%")
         )
-    ).all()
+    ).limit(50).all()
     
     results = []
     for p in patients:
@@ -355,7 +357,39 @@ def search_patients(
                 mobile=p.mobile,
             )
         )
+    log_privacy_event(db, actor_id=tech.user_id, actor_role="lab_tech", resource="laboratory",
+                      resource_id=tech.laboratory_id, action="lab_patient_search")
     return results
+
+
+def _lab_patients(db: Session, tech: LabTechnician, *, allow_orders: bool = True):
+    previous_report = db.query(MedicalRecord.id).filter(
+        MedicalRecord.patient_id == Patient.id, MedicalRecord.laboratory_id == tech.laboratory_id,
+        or_(MedicalRecord.document_type.is_(None), MedicalRecord.document_type != DIAGNOSTIC_REPORT_TYPE),
+    ).exists()
+    query = db.query(Patient)
+    if not allow_orders or not inspect(db.connection()).has_table(DiagnosticAssignment.__tablename__):
+        return query.filter(previous_report)
+    assigned = db.query(LabOrder.id).join(DiagnosticAssignment).filter(
+        LabOrder.patient_id == Patient.id, LabOrder.status.notin_(("Rejected", "Cancelled")),
+        LabOrder.is_deleted.is_(False), DiagnosticAssignment.laboratory_id == tech.laboratory_id,
+    ).exists()
+    return query.filter(or_(previous_report, assigned))
+
+
+@router.get("/patient/{patient_id}")
+def lab_patient_for_report(
+    patient_id: int,
+    tech: LabTechnician = Depends(_current_user_from_token),
+    db: Session = Depends(get_db),
+):
+    patient = _lab_patients(db, tech).filter(Patient.id == patient_id).first()
+    if not patient:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    data = {"id": patient.id, "patient_uid": patient.patient_uid, "full_name": patient.full_name}
+    log_privacy_event(db, actor_id=tech.user_id, actor_role="lab_tech", resource="patient",
+                      resource_id=patient.id, action="lab_patient_read")
+    return data
 
 
 @router.get("/dashboard-stats", response_model=LabDashboardStats)
@@ -365,46 +399,25 @@ def get_lab_dashboard_stats(
 ):
     today = datetime.now(timezone.utc).date()
     
-    # Today's Uploads
-    today_uploads = db.query(MedicalRecord).filter(
-        MedicalRecord.technician_id == tech.id,
-        func.date(MedicalRecord.uploaded_at) == today
-    ).count()
-    
-    # Pending AI Processing (missing summaries or validation status)
-    pending_ai = db.query(MedicalRecord).filter(
-        MedicalRecord.technician_id == tech.id,
+    reports = db.query(MedicalRecord).filter(MedicalRecord.laboratory_id == tech.laboratory_id)
+    legacy_reports = reports.filter(
+        or_(MedicalRecord.document_type.is_(None), MedicalRecord.document_type != DIAGNOSTIC_REPORT_TYPE),
+    )
+    today_uploads = reports.filter(func.date(MedicalRecord.uploaded_at) == today).count()
+    pending_ai = legacy_reports.filter(
         or_(
             MedicalRecord.verification_status == "pending",
             MedicalRecord.confidence_score.is_(None)
         )
     ).count()
     
-    # Total Uploads
-    total_uploads = db.query(MedicalRecord).filter(
-        MedicalRecord.technician_id == tech.id
-    ).count()
-    
-    # Patients Served
-    patients_served = db.query(MedicalRecord.patient_id).filter(
-        MedicalRecord.technician_id == tech.id
-    ).distinct().count()
-    
-    # Success Rate (AI pipeline validation passed)
-    success_count = db.query(MedicalRecord).filter(
-        MedicalRecord.technician_id == tech.id,
-        MedicalRecord.schema_validation_passed == True
-    ).count()
-    
-    success_rate = 100
-    if total_uploads > 0:
-        success_rate = int((success_count / total_uploads) * 100)
-        
-    # Recent Uploads (limit 5)
-    records = db.query(MedicalRecord).filter(
-        MedicalRecord.laboratory_id == tech.laboratory_id
-    ).order_by(MedicalRecord.uploaded_at.desc()).limit(5).all()
-    
+    total_uploads = reports.count()
+    patients_served = reports.with_entities(MedicalRecord.patient_id).distinct().count()
+    evaluated = legacy_reports.filter(MedicalRecord.schema_validation_passed.is_not(None))
+    evaluated_count = evaluated.count()
+    success_count = evaluated.filter(MedicalRecord.schema_validation_passed.is_(True)).count()
+    success_rate = int(success_count * 100 / evaluated_count) if evaluated_count else None
+    records = reports.order_by(MedicalRecord.uploaded_at.desc()).limit(5).all()
     recent_uploads = [_medical_record_public(r) for r in records]
     
     return LabDashboardStats(
@@ -421,17 +434,19 @@ def get_lab_dashboard_stats(
 def process_lab_report(
     patient_id: int = Form(...),
     notes: str = Form(default=""),
+    deidentified_attestation: bool = Form(default=False),
     file: UploadFile = File(...),
     tech: LabTechnician = Depends(_current_user_from_token),
     db: Session = Depends(get_db),
 ):
-    patient = db.query(Patient).filter(Patient.id == patient_id).first()
+    patient = _lab_patients(db, tech, allow_orders=False).filter(Patient.id == patient_id).first()
     if not patient:
         raise HTTPException(status_code=404, detail="Patient not found")
         
     original_filename = _safe_original_filename(file.filename)
     extension = _safe_upload_extension(original_filename)
-    stored_filename = f"draft_lab_{patient_id}_{secrets.token_urlsafe(16)}{extension}"
+    validate_document_signature(file.file, extension)
+    stored_filename = f"{secrets.token_urlsafe(24)}{extension}"
     
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     destination = UPLOAD_DIR / stored_filename
@@ -445,7 +460,7 @@ def process_lab_report(
                     buffer.close()
                     destination.unlink(missing_ok=True)
                     raise HTTPException(
-                        status_code=400,
+                        status_code=413,
                         detail="File size should be less than 10MB",
                     )
                 buffer.write(chunk)
@@ -454,123 +469,127 @@ def process_lab_report(
             raise e
         raise HTTPException(status_code=500, detail="Failed to save uploaded file.")
         
-    # Run OCR
     try:
-        ocr_result = extract_text_from_file(str(destination))
-        if isinstance(ocr_result, dict):
-            extracted_text = ocr_result.get("text", "").strip()
-        else:
-            extracted_text = str(ocr_result).strip()
-    except Exception as e:
-        destination.unlink(missing_ok=True)
-        raise HTTPException(status_code=422, detail=f"OCR processing failed: {e}")
-        
-    # Run Gemini AI Extraction
-    gemini_result = {
-        "cleaned_text": extracted_text,
-        "medicines": [],
-        "possible_conditions": [],
-        "confidence_score": 100,
-        "ai_summary": "Extracted laboratory parameters",
-        "doctor_or_hospital": "",
-        "document_type": "laboratory_report",
-        "classification_confidence": 100,
-        "classification_reason": "Processed by technician upload portal",
-        "ocr_quality_score": 100,
-        "processing_time": 0,
-        "schema_validation_passed": True,
-        "validation_errors": "",
-        "rejected": False,
-        "rejection_reason": ""
-    }
-    
-    # Check if the PDF has native text, which we can parse as is_digital
-    file_suffix = destination.suffix.lower()
-    is_pdf_with_selectable_text = False
-    if file_suffix == ".pdf":
+        # Run OCR
         try:
-            from services.ocr_service import extract_native_text_from_pdf
-            pdf_t = extract_native_text_from_pdf(destination)
-            if len(pdf_t.strip()) > 30:
-                is_pdf_with_selectable_text = True
-        except Exception:
-            pass
+            with allow_staging_document(destination, attested=deidentified_attestation, actor=f"lab_tech:{tech.id}"):
+                ocr_result = extract_text_from_file(str(destination))
+            if isinstance(ocr_result, dict):
+                extracted_text = ocr_result.get("text", "").strip()
+            else:
+                extracted_text = str(ocr_result).strip()
+        except Exception as e:
+            destination.unlink(missing_ok=True)
+            raise HTTPException(status_code=422, detail="Unable to process this laboratory report.") from e
 
-    try:
-        gemini_result = structure_medical_text(
-            ocr_text=extracted_text, 
-            file_path=destination, 
-            is_digital=is_pdf_with_selectable_text
+        # Run Gemini AI Extraction
+        gemini_result = {
+            "cleaned_text": extracted_text,
+            "medicines": [],
+            "possible_conditions": [],
+            "confidence_score": 100,
+            "ai_summary": "Extracted laboratory parameters",
+            "doctor_or_hospital": "",
+            "document_type": "laboratory_report",
+            "classification_confidence": 100,
+            "classification_reason": "Processed by technician upload portal",
+            "ocr_quality_score": 100,
+            "processing_time": 0,
+            "schema_validation_passed": True,
+            "validation_errors": "",
+            "rejected": False,
+            "rejection_reason": ""
+        }
+
+        # Check if the PDF has native text, which we can parse as is_digital
+        file_suffix = destination.suffix.lower()
+        is_pdf_with_selectable_text = False
+        if file_suffix == ".pdf":
+            try:
+                from services.ocr_service import extract_native_text_from_pdf
+                pdf_t = extract_native_text_from_pdf(destination)
+                if len(pdf_t.strip()) > 30:
+                    is_pdf_with_selectable_text = True
+            except Exception:
+                pass
+
+        try:
+            with allow_staging_document(destination, attested=deidentified_attestation, actor=f"lab_tech:{tech.id}"):
+                gemini_result = structure_medical_text(
+                    ocr_text=extracted_text,
+                    file_path=destination,
+                    is_digital=is_pdf_with_selectable_text
+                )
+        except Exception as e:
+            local_debug(f"[AI] Gemini structuring failed, using fallbacks: {e}")
+
+        # Smart rename file
+        upload_time = _now_utc()
+        smart_filename = _smart_record_filename(
+            patient_id=patient.id,
+            record_type="report",
+            extension=extension,
+            ai_data={
+                "possible_conditions": gemini_result.get("possible_conditions", []),
+                "confidence": gemini_result.get("confidence_score", 0),
+                "summary": gemini_result.get("ai_summary", ""),
+            },
+            upload_time=upload_time,
         )
-    except Exception as e:
-        print(f"[AI] Gemini structuring failed, using fallbacks: {e}")
-        
-    # Smart rename file
-    upload_time = _now_utc()
-    smart_filename = _smart_record_filename(
-        patient_id=patient.id,
-        record_type="report",
-        extension=extension,
-        ai_data={
+
+        lab_doc_title = f"Lab Report ({gemini_result.get('document_type') or 'General'})" if tech.laboratory_id else smart_filename
+
+        ai_structured_data = {
             "possible_conditions": gemini_result.get("possible_conditions", []),
             "confidence": gemini_result.get("confidence_score", 0),
             "summary": gemini_result.get("ai_summary", ""),
-        },
-        upload_time=upload_time,
-    )
-    smart_destination = UPLOAD_DIR / smart_filename
-    destination.replace(smart_destination)
-    
-    lab_doc_title = f"Lab Report ({gemini_result.get('document_type') or 'General'})" if tech.laboratory_id else smart_filename
+            "doctor_or_hospital": gemini_result.get("doctor_or_hospital", ""),
+            "doctor_name": gemini_result.get("doctor_name") or (gemini_result.get("doctor_or_hospital", "").split(" - ")[0].strip() if " - " in gemini_result.get("doctor_or_hospital", "") else gemini_result.get("doctor_or_hospital", "")),
+            "hospital": gemini_result.get("hospital") or (gemini_result.get("doctor_or_hospital", "").split(" - ")[1].strip() if " - " in gemini_result.get("doctor_or_hospital", "") else ""),
+            "document_title": lab_doc_title,
+            "component_confidence": gemini_result.get("component_confidence", {}),
+            "ai_status": gemini_result.get("ai_status", "AI_PROCESSING_PENDING"),
+        }
 
-    ai_structured_data = {
-        "possible_conditions": gemini_result.get("possible_conditions", []),
-        "confidence": gemini_result.get("confidence_score", 0),
-        "summary": gemini_result.get("ai_summary", ""),
-        "doctor_or_hospital": gemini_result.get("doctor_or_hospital", ""),
-        "doctor_name": gemini_result.get("doctor_name") or (gemini_result.get("doctor_or_hospital", "").split(" - ")[0].strip() if " - " in gemini_result.get("doctor_or_hospital", "") else gemini_result.get("doctor_or_hospital", "")),
-        "hospital": gemini_result.get("hospital") or (gemini_result.get("doctor_or_hospital", "").split(" - ")[1].strip() if " - " in gemini_result.get("doctor_or_hospital", "") else ""),
-        "document_title": lab_doc_title,
-        "component_confidence": gemini_result.get("component_confidence", {}),
-        "ai_status": gemini_result.get("ai_status", "AI_PROCESSING_PENDING"),
-    }
-    
-    # Save as pending_verification
-    record = MedicalRecord(
-        patient_id=patient.id,
-        record_type="report",
-        file_url=f"/uploads/{smart_filename}",
-        original_filename=smart_filename,
-        uploaded_by=tech.user_id,
-        laboratory_id=tech.laboratory_id,
-        technician_id=tech.id,
-        verification_status="pending",
-        notes=notes.strip() or None,
-        extracted_text=extracted_text or None,
-        cleaned_text=gemini_result.get("cleaned_text", extracted_text) or None,
-        detected_medicines=json.dumps(gemini_result.get("medicines", [])),
-        probable_conditions=json.dumps(gemini_result.get("possible_conditions", [])),
-        ai_structured_data=json.dumps(ai_structured_data),
-        confidence_score=gemini_result.get("confidence_score", 100.0),
-        ai_summary=gemini_result.get("ai_summary", ""),
-        document_type=gemini_result.get("document_type", "laboratory_report"),
-        document_title=lab_doc_title,
-        classification_confidence=gemini_result.get("classification_confidence", 100.0),
-        classification_reason=gemini_result.get("classification_reason", ""),
-        ocr_quality_score=gemini_result.get("ocr_quality_score", 100.0),
-        processing_time=gemini_result.get("processing_time", 0.0),
-        ai_version="v2.0",
-        schema_validation_passed=gemini_result.get("schema_validation_passed", True),
-        validation_errors=json.dumps(gemini_result.get("validation_errors")) if gemini_result.get("validation_errors") else None,
-        component_confidence=json.dumps(gemini_result.get("component_confidence", {})) if gemini_result.get("component_confidence") else None,
-        ai_status=gemini_result.get("ai_status", "AI_PROCESSING_PENDING"),
-    )
-    
-    db.add(record)
-    db.commit()
-    db.refresh(record)
-    
-    return _medical_record_public(record)
+        # Save as pending_verification
+        record = MedicalRecord(
+            patient_id=patient.id,
+            record_type="report",
+            file_url=persist_processed(destination),
+            original_filename=smart_filename,
+            uploaded_by=tech.user_id,
+            laboratory_id=tech.laboratory_id,
+            technician_id=tech.id,
+            verification_status="pending",
+            notes=notes.strip() or None,
+            extracted_text=extracted_text or None,
+            cleaned_text=gemini_result.get("cleaned_text", extracted_text) or None,
+            detected_medicines=json.dumps(gemini_result.get("medicines", [])),
+            probable_conditions=json.dumps(gemini_result.get("possible_conditions", [])),
+            ai_structured_data=json.dumps(ai_structured_data),
+            confidence_score=gemini_result.get("confidence_score", 100.0),
+            ai_summary=gemini_result.get("ai_summary", ""),
+            document_type=gemini_result.get("document_type", "laboratory_report"),
+            document_title=lab_doc_title,
+            classification_confidence=gemini_result.get("classification_confidence", 100.0),
+            classification_reason=gemini_result.get("classification_reason", ""),
+            ocr_quality_score=gemini_result.get("ocr_quality_score", 100.0),
+            processing_time=gemini_result.get("processing_time", 0.0),
+            ai_version="v2.0",
+            schema_validation_passed=gemini_result.get("schema_validation_passed", True),
+            validation_errors=json.dumps(gemini_result.get("validation_errors")) if gemini_result.get("validation_errors") else None,
+            component_confidence=json.dumps(gemini_result.get("component_confidence", {})) if gemini_result.get("component_confidence") else None,
+            ai_status=gemini_result.get("ai_status", "AI_PROCESSING_PENDING"),
+        )
+
+        db.add(record)
+        db.commit()
+        db.refresh(record)
+
+        return _medical_record_public(record)
+    finally:
+        if hosted():
+            destination.unlink(missing_ok=True)
 
 
 @router.post("/finalize-report/{record_id}")
@@ -598,6 +617,8 @@ def finalize_lab_report(
     if ai_summary is not None:
         record.ai_summary = ai_summary.strip()
     if document_type is not None:
+        if document_type.strip() == DIAGNOSTIC_REPORT_TYPE:
+            raise HTTPException(status_code=422, detail="Complete the diagnostic order from its processing queue")
         record.document_type = document_type.strip()
     if probable_conditions is not None:
         try:
@@ -616,7 +637,7 @@ def finalize_lab_report(
     laboratory = db.query(Laboratory).filter(Laboratory.id == tech.laboratory_id).first()
     
     if patient and laboratory:
-        print(f"[SMS NOTIFICATION] To Patient {patient.mobile} ({patient.full_name}): Your laboratory report '{record.document_type or 'Diagnostic Report'}' has been uploaded by {laboratory.name} and is available in your medical records timeline.")
+        local_debug("[LAB] Report finalized and available to patient")
         
         # 2. Send doctor notification ONLY if doctor has valid approved patient consent
         active_consent_requests = db.query(AccessRequest).filter(
@@ -629,7 +650,7 @@ def finalize_lab_report(
             if consent.expires_at and consent.expires_at > _now_utc():
                 doctor = db.query(Doctor).filter(Doctor.user_id == consent.doctor_id).first()
                 if doctor:
-                    print(f"[DOCTOR NOTIFICATION] To Doctor Dr. {doctor.full_name}: Lab report '{record.document_type or 'Diagnostic Report'}' for patient {patient.full_name} has been uploaded and verified by {laboratory.name}.")
+                    local_debug("[LAB] Report available to a doctor with active consent")
                     
     return {"message": "Report finalized and verified successfully", "record": _medical_record_public(record)}
 
@@ -642,5 +663,28 @@ def get_upload_history(
     records = db.query(MedicalRecord).filter(
         MedicalRecord.laboratory_id == tech.laboratory_id
     ).order_by(MedicalRecord.uploaded_at.desc()).all()
+    log_privacy_event(db, actor_id=tech.user_id, actor_role="lab_tech", resource="laboratory",
+                      resource_id=tech.laboratory_id, action="medical_record_read")
     
     return [_medical_record_public(r) for r in records]
+
+
+@router.get("/reports/{record_id}/file")
+def view_lab_report(
+    record_id: int,
+    tech: LabTechnician = Depends(_current_user_from_token),
+    db: Session = Depends(get_db),
+):
+    record = db.query(MedicalRecord).filter(
+        MedicalRecord.id == record_id, MedicalRecord.laboratory_id == tech.laboratory_id,
+    ).first()
+    if not record:
+        log_privacy_event(db, actor_id=tech.user_id, actor_role="lab_tech", resource="medical_record",
+                          resource_id=record_id, action="document_download", outcome="DENIED")
+        raise HTTPException(status_code=404, detail="Laboratory report not found")
+    if record.document_type == DIAGNOSTIC_REPORT_TYPE and (tech.laboratory.verification_status or "").upper() not in ("APPROVED", "VERIFIED"):
+        raise HTTPException(status_code=403, detail="An approved laboratory is required")
+    response = private_file(resolve_upload(record.file_url), record.original_filename)
+    log_privacy_event(db, actor_id=tech.user_id, actor_role="lab_tech", resource="medical_record",
+                      resource_id=record_id, action="document_download")
+    return response

@@ -1,15 +1,16 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import { useState, useCallback, useRef, useEffect } from 'react';
 import { recordsApi } from '../api/records';
 import { useAuth } from '../hooks/useAuth';
-
-const MedicalRecordContext = createContext(null);
+import { MedicalRecordContext } from './medicalRecords';
 
 export function MedicalRecordProvider({ children }) {
-  const { token } = useAuth();
+  const { token, activeProfileId } = useAuth();
   const [records, setRecords] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [hasFetched, setHasFetched] = useState(false);
+  const request = useRef(null);
+
+  useEffect(() => () => request.current?.abort(), [token, activeProfileId]);
 
   const normalizeRecord = useCallback((record) => {
     if (!record) return null;
@@ -21,7 +22,7 @@ export function MedicalRecordProvider({ children }) {
       } else if (typeof record.ai_structured_data === "string") {
         try {
           structured = JSON.parse(record.ai_structured_data) || {};
-        } catch (e) {
+        } catch {
           structured = {};
         }
       }
@@ -37,7 +38,7 @@ export function MedicalRecordProvider({ children }) {
           if (!Array.isArray(medicines)) {
             medicines = [];
           }
-        } catch (e) {
+        } catch {
           medicines = [];
         }
       }
@@ -53,7 +54,7 @@ export function MedicalRecordProvider({ children }) {
           if (!Array.isArray(conditions)) {
             conditions = [];
           }
-        } catch (e) {
+        } catch {
           conditions = [];
         }
       }
@@ -70,28 +71,35 @@ export function MedicalRecordProvider({ children }) {
 
   const fetchRecords = useCallback(async (force = false, search = "") => {
     if (!token) return;
-    if (hasFetched && !force && !search) return;
+    if (!force && request.current && !request.current.signal.aborted) return;
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
 
     try {
       setLoading(true);
       setError(null);
-      const data = await recordsApi.getRecords(search);
+      const data = await recordsApi.getRecords(search, controller.signal, activeProfileId);
+      if (controller.signal.aborted) return;
       const rawRecords = Array.isArray(data) ? data : [];
       const normalized = rawRecords.map(r => normalizeRecord(r)).filter(Boolean);
       setRecords(normalized);
-      if (!search) setHasFetched(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load medical records');
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Could not load medical records');
     } finally {
-      setLoading(false);
+      if (request.current === controller) {
+        request.current = null;
+        setLoading(false);
+      }
     }
-  }, [token, hasFetched, normalizeRecord]);
+  }, [token, activeProfileId, normalizeRecord]);
 
   const addRecord = (record) => {
     if (!record) return;
     const normalized = normalizeRecord(record);
     if (normalized) {
-      setRecords(prev => [normalized, ...prev]);
+      request.current?.abort();
+      setRecords(prev => [normalized, ...prev.filter(existing => existing.id !== normalized.id)]);
     }
   };
 
@@ -115,8 +123,3 @@ export function MedicalRecordProvider({ children }) {
   );
 }
 
-export const useMedicalRecords = () => {
-  const context = useContext(MedicalRecordContext);
-  if (!context) throw new Error("useMedicalRecords must be used within MedicalRecordProvider");
-  return context;
-};

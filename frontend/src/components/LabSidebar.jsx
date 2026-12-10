@@ -1,4 +1,5 @@
-import { useLocation, useNavigate } from "react-router-dom";
+import PrivateAvatar from "./PrivateAvatar";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import NotificationBell from "./NotificationBell";
 
@@ -16,12 +17,8 @@ function LabSidebar({ currentPage }) {
 
   const menuItems = [
     { id: "dashboard", label: "Laboratory Analytics", path: "/lab/dashboard" },
-    { id: "orders", label: "Diagnostic Orders", path: "/lab/orders" },
-    { id: "collection", label: "Sample Collection", path: "/lab/collection" },
-    { id: "queue", label: "Processing Queue", path: "/lab/queue" },
-    { id: "results", label: "Result Entry", path: "/lab/results" },
-    { id: "upload", label: "Report Upload (Existing)", path: "/lab/upload" },
-    { id: "patients", label: "AI Report Audit (Existing)", path: "/lab/patients" },
+    { id: "queue", label: "Diagnostic Order Queue", path: "/lab/queue" },
+    { id: "patients", label: "Legacy Report Upload", path: "/lab/patients" },
     { id: "history", label: "Completed Reports", path: "/lab/history" },
   ];
 
@@ -60,13 +57,14 @@ function LabSidebar({ currentPage }) {
             </button>
           );
         })}
+        <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">Account and workspaces</Link>
       </nav>
 
       <div className="p-4 border-t border-slate-200 bg-slate-50/70">
         <div className="flex items-center gap-3 mb-4 px-2">
           <div className="w-10 h-10 rounded-full bg-blue-50 flex items-center justify-center text-blue-700 font-bold overflow-hidden border border-blue-200">
             {user?.profile_image_url ? (
-              <img src={`${import.meta.env.VITE_API_URL || "http://localhost:8000"}${user.profile_image_url}`} alt="Profile" className="w-full h-full object-cover" />
+              <PrivateAvatar src={user.profile_image_url} alt="Profile" className="w-full h-full object-cover" />
             ) : (
               technicianName.charAt(0).toUpperCase()
             )}

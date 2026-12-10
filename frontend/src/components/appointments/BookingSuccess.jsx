@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import LocationActions from '../LocationActions';
 
 const BookingSuccess = ({ data }) => {
     const navigate = useNavigate();
@@ -12,9 +13,11 @@ const BookingSuccess = ({ data }) => {
     useEffect(() => {
         const timer = setTimeout(() => {
             navigate('/dashboard');
-        }, 4000);
+        }, 12000);
         return () => clearTimeout(timer);
     }, [navigate]);
+
+    const bookingLocation = aptRes.location || data.branch?.location || data.doctor?.location || data.hospital?.location;
 
     const formattedDate = () => {
         if (!appointmentDate) return 'Date not provided';
@@ -71,6 +74,15 @@ const BookingSuccess = ({ data }) => {
                         <p className="text-sm text-slate-500 font-medium">{aptRes.branch_name || data.branch?.name || ''}</p>
                     </div>
                 </div>
+                {bookingLocation && (
+                    <div className="mt-5 pt-5 border-t border-slate-100">
+                        <LocationActions
+                            location={bookingLocation}
+                            title={aptRes.hospital_name || data.hospital?.name || data.doctor?.clinic_name || 'Consultation Location'}
+                            showOriginControls
+                        />
+                    </div>
+                )}
             </div>
 
             <div className="flex flex-col sm:flex-row gap-5 justify-center">

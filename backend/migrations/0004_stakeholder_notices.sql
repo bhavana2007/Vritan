@@ -1,0 +1,40 @@
+CREATE TABLE IF NOT EXISTS stakeholder_notices (
+    id INTEGER NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    event_key VARCHAR(100) NOT NULL UNIQUE,
+    event VARCHAR(32) NOT NULL,
+    kind VARCHAR(16) NOT NULL,
+    application_id INTEGER NULL,
+    user_id INTEGER NULL,
+    stakeholder_role VARCHAR(50) NOT NULL,
+    recipient VARCHAR(255) NULL,
+    applicant_name VARCHAR(255) NULL,
+    public_id VARCHAR(100) NULL,
+    decision_at DATETIME NOT NULL,
+    reason_code VARCHAR(40) NULL,
+    setup_token_id INTEGER NULL,
+    email_status VARCHAR(32) NOT NULL,
+    next_attempt_at DATETIME NULL,
+    attempt_count INTEGER NOT NULL,
+    cycle_attempts INTEGER NOT NULL,
+    last_attempt_at DATETIME NULL,
+    claim_until DATETIME NULL,
+    is_test BOOLEAN NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
+    FOREIGN KEY (setup_token_id) REFERENCES email_verification_tokens (id) ON DELETE SET NULL,
+    INDEX ix_stakeholder_notices_due (email_status, next_attempt_at),
+    INDEX ix_stakeholder_notices_application (kind, application_id, id),
+    INDEX ix_stakeholder_notices_user (user_id, id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS stakeholder_mail_attempts (
+    id INTEGER NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    notice_id INTEGER NOT NULL,
+    number INTEGER NOT NULL,
+    attempted_at DATETIME NOT NULL,
+    recipient_policy VARCHAR(24) NOT NULL,
+    smtp_status VARCHAR(24) NOT NULL,
+    failure_reason VARCHAR(64) NULL,
+    inbox_confirmed_at DATETIME NULL,
+    CONSTRAINT uq_stakeholder_notice_attempt UNIQUE (notice_id, number),
+    FOREIGN KEY (notice_id) REFERENCES stakeholder_notices (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

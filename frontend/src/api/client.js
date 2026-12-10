@@ -1,4 +1,65 @@
-import { API_BASE } from "../api";
+import { API_BASE, parseFastApiDetail, stagingHeaders } from "../api";
+
+export const ERROR_CATEGORY_LABELS = {
+  network: "Network Connection Error",
+  timeout: "Server Timeout",
+  validation: "Validation Error",
+  duplicate: "Duplicate Application",
+  auth: "Authentication Error",
+  smtp: "Email Delivery Error",
+  rate_limit: "Rate Limit Exceeded",
+  server: "Internal Server Error",
+  unknown: "Request Error",
+};
+
+export function classifyApiError({ status = null, detail = "", isTimeout = false, isNetwork = false } = {}) {
+  const text = String(detail || "").toLowerCase();
+  if (isTimeout) return "timeout";
+  if (isNetwork || !status) return "network";
+  if (status === 409) return "duplicate";
+  if ((status === 403 || status === 503) && /email delivery|mail server|mail provider|smtp|verification code|check email limits|check the email policy/.test(text)) return "smtp";
+  if (status === 400 || status === 413 || status === 415 || status === 422) return "validation";
+  if (status === 401 || status === 403) return "auth";
+  if (status === 429) return "rate_limit";
+  if (status === 503 && (text.includes("email") || text.includes("smtp") || text.includes("verification code"))) {
+    return "smtp";
+  }
+  if (status >= 500) return "server";
+  if (status === 404) return "auth";
+  return "unknown";
+}
+
+export function formatApiError(err, fallback = "Something went wrong. Please try again.") {
+  if (typeof err?.code === "string" && err.code.startsWith("auth/")) {
+    const authMessages = {
+      "auth/popup-closed-by-user": "Google sign-in popup was closed before completion.",
+      "auth/popup-blocked": "Allow pop-ups for this site to continue with Google sign-in.",
+      "auth/operation-not-allowed": "Google sign-in provider is not enabled in Firebase Authentication.",
+      "auth/network-request-failed": "Firebase authentication could not reach Google servers. Check your network connection.",
+    };
+    const isNetwork = err.code === "auth/network-request-failed";
+    const category = isNetwork ? "network" : "auth";
+    return {
+      category,
+      title: ERROR_CATEGORY_LABELS[category],
+      message: authMessages[err.code] || err.message || fallback,
+    };
+  }
+  const message = parseFastApiDetail(err?.data) || err?.message || fallback;
+  const category =
+    err?.category ||
+    classifyApiError({
+      status: err?.status ?? null,
+      detail: message,
+      isTimeout: err?.name === "TimeoutError",
+      isNetwork: Boolean(err?.isNetworkError),
+    });
+  return {
+    category,
+    title: err?.categoryLabel || ERROR_CATEGORY_LABELS[category] || ERROR_CATEGORY_LABELS.unknown,
+    message,
+  };
+}
 
 /**
  * Base API Client with built-in JWT authentication, error handling, and retry logic.
@@ -12,7 +73,7 @@ class ApiClient {
     // Phase 0: Use consistent key
     const token = localStorage.getItem("medilocker_token");
     const activeProfileId = localStorage.getItem("vritan_active_profile_id");
-    if (!token) return {};
+    if (!token || token === localStorage.getItem("vritan_account_token")) return {};
     const headers = { Authorization: `Bearer ${token}` };
     if (activeProfileId) {
       headers["X-Patient-Profile-ID"] = activeProfileId;
@@ -22,6 +83,8 @@ class ApiClient {
 
   getFriendlyErrorMessage(status) {
     switch (status) {
+      case 400:
+        return "Invalid request. Please review the entered details.";
       case 401:
         return "Invalid session or credentials. Please verify your token/OTP.";
       case 403:
@@ -29,22 +92,37 @@ class ApiClient {
       case 404:
         return "The requested account or information could not be found.";
       case 409:
-        return "Account already exists. Please sign in.";
+        return "An account or application with these details already exists.";
+      case 413:
+        return "Uploaded file exceeds the maximum allowed size.";
+      case 415:
+        return "Unsupported file format. Please upload PDF, PNG, JPG, or WebP.";
       case 422:
         return "Invalid request payload. Please verify your inputs.";
+      case 429:
+        return "Too many requests. Please wait a moment before trying again.";
+      case 503:
+        return "A required service is temporarily unavailable. Please try again shortly.";
       case 500:
-        return "An unexpected server error occurred. Please try again.";
+      case 502:
+      case 504:
+        return `Internal server error (HTTP ${status}). Please try again or check server logs.`;
       default:
-        return "Something went wrong. Please try again shortly.";
+        return status >= 500
+          ? `Internal server error (HTTP ${status}). Please try again.`
+          : "Something went wrong. Please try again shortly.";
     }
   }
 
   async request(endpoint, options = {}, retries = 1) {
+    options.signal?.throwIfAborted();
     const url = `${this.baseURL}${endpoint}`;
+    const sessionToken = localStorage.getItem("medilocker_token");
     
     // Auto-attach JWT if not provided
     const headers = {
       ...this.getAuthHeaders(),
+      ...stagingHeaders(endpoint),
       ...options.headers,
     };
 
@@ -56,7 +134,11 @@ class ApiClient {
     const config = {
       ...options,
       headers,
+      signal: options.signal
+        ? AbortSignal.any([options.signal, AbortSignal.timeout(45000)])
+        : AbortSignal.timeout(45000),
     };
+    const retryable = ["GET", "HEAD"].includes(options.method || "GET");
 
     try {
       const response = await fetch(url, config);
@@ -69,34 +151,43 @@ class ApiClient {
         } else {
           try {
             data = await response.json();
-          } catch (err) {
+          } catch {
             // Ignore parse errors if response is OK but not JSON
           }
         }
       }
 
+      options.signal?.throwIfAborted();
+
       if (!response.ok) {
         // Log technical error to console
-        console.error(`API Error ${response.status} at ${endpoint}:`, data);
+        console.error(`API request failed (${response.status})`);
 
-        if (response.status === 401) {
+        if (response.status === 401 && options.redirectOnUnauthorized !== false &&
+            sessionToken && headers.Authorization === `Bearer ${sessionToken}` &&
+            sessionToken === localStorage.getItem("medilocker_token")) {
           // Force logout on 401 Unauthorized
           const storedUser = localStorage.getItem("medilocker_user");
           let role = null;
           if (storedUser) {
             try {
               role = JSON.parse(storedUser).role;
-            } catch (e) {}
+            } catch {
+              role = null;
+            }
           }
           
           localStorage.removeItem("medilocker_token");
           localStorage.removeItem("medilocker_user");
+          localStorage.removeItem("vritan_account_token");
           localStorage.removeItem("vritan_active_profile_id");
+          window.dispatchEvent(new Event("vritan:session-expired"));
 
           let redirectPath = "/login";
           if (role === "admin") redirectPath = "/admin/login";
           else if (role === "doctor") redirectPath = "/login/doctor";
           else if (role === "hospital_admin") redirectPath = "/login/hospital";
+          else if (role === "branch_admin" || role === "org_admin") redirectPath = "/login/hospital";
           else if (role === "pharmacist") redirectPath = "/login/pharmacy";
           else if (role === "government_authority") redirectPath = "/login/government";
           else if (role === "lab_tech") redirectPath = "/login/lab_tech";
@@ -106,53 +197,51 @@ class ApiClient {
           }
         }
 
-        
-        let detail = "";
-        if (typeof data?.detail === "string") {
-          detail = data.detail;
-        } else if (Array.isArray(data?.detail) && data.detail[0]?.msg) {
-          detail = data.detail[0].msg;
-        } else if (typeof data?.message === "string") {
-          detail = data.message;
-        }
-
+        const detail = parseFastApiDetail(data);
         const errorMsg = detail || this.getFriendlyErrorMessage(response.status);
+        const category = classifyApiError({ status: response.status, detail: errorMsg });
         const error = new Error(errorMsg);
         error.status = response.status;
+        error.retryAfter = Number(response.headers.get("Retry-After")) || 0;
         error.data = data;
+        error.category = category;
+        error.categoryLabel = ERROR_CATEGORY_LABELS[category] || ERROR_CATEGORY_LABELS.unknown;
         error.isFriendly = true;
         throw error;
       }
 
       return data;
     } catch (error) {
+      if (options.signal?.aborted || error.name === "AbortError") throw error;
       // Handle network errors
       if (!error.status) {
         const hasJwt = !!headers["Authorization"];
         const hasProfileId = !!headers["X-Patient-Profile-ID"];
         
         console.error("[PATIENT_AUTH_AUDIT] API Client request encountered a network error / Failed to fetch:", {
-          url: url,
-          options: options,
-          error_message: error.message,
-          error_stack: error.stack,
           jwt_attached: hasJwt,
           profile_id_attached: hasProfileId,
           timestamp: new Date().toISOString()
         });
 
-        if (retries > 0 && this.shouldRetry(error)) {
+        if (retryable && retries > 0 && this.shouldRetry(error)) {
           await new Promise(resolve => setTimeout(resolve, 1000)); // 1s delay before retry
           return this.request(endpoint, options, retries - 1);
         }
-        const networkError = new Error("Unable to reach the server. Please check the connection and try again.");
+        const isTimeout = error.name === "TimeoutError";
+        const category = classifyApiError({ isTimeout, isNetwork: !isTimeout });
+        const networkError = new Error(isTimeout
+          ? "The server took too long to respond. Please verify it is running and try again."
+          : "Unable to reach the server (network error or CORS blocked). Please check the connection and try again.");
         networkError.originalMessage = error.message;
         networkError.isNetworkError = true;
+        networkError.category = category;
+        networkError.categoryLabel = ERROR_CATEGORY_LABELS[category] || ERROR_CATEGORY_LABELS.network;
         networkError.isFriendly = true;
         throw networkError;
       }
 
-      if (retries > 0 && this.shouldRetry(error)) {
+      if (retryable && retries > 0 && this.shouldRetry(error)) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         return this.request(endpoint, options, retries - 1);
       }
@@ -164,7 +253,6 @@ class ApiClient {
     // Retry on network errors or 5xx server errors
     if (!error.status) return true; // Network error
     if (error.status >= 500 && error.status < 600) return true;
-    if (error.status === 429) return true; // Rate limit
     return false;
   }
 

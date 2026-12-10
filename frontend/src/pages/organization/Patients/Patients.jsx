@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../../../hooks/useAuth';
 import api from '../../../services/api';
-import { Search, MapPin, Calendar, Activity, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Search, MapPin, Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
 import OrgAdminSidebar from '../../../components/OrgAdminSidebar';
 
 const OrgAdminPatients = () => {
@@ -16,68 +16,63 @@ const OrgAdminPatients = () => {
     const [page, setPage] = useState(1);
     const limit = 20;
 
+    const organizationId = user?.organization_id;
+
     useEffect(() => {
-        const fetchBranches = async () => {
+        if (!organizationId) return;
+        const controller = new AbortController();
+        api.get(`/api/v1/organizations/${organizationId}/branches`, { signal: controller.signal })
+            .then((response) => {
+                if (!controller.signal.aborted) setBranches(response.data || []);
+            })
+            .catch((err) => { if (!controller.signal.aborted) console.error("Failed to load branches", err); });
+        return () => controller.abort();
+    }, [organizationId]);
+
+    useEffect(() => {
+        if (!organizationId) return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        const params = new URLSearchParams({ limit, offset: (page - 1) * limit });
+        if (searchQuery) params.set("search", searchQuery);
+        if (selectedBranch) params.set("branch_id", selectedBranch);
+
+        const timeout = setTimeout(async () => {
+            setLoading(true);
+            setError('');
             try {
-                if (user?.organization_id) {
-                    const response = await api.get(`/organizations/${user.organization_id}/branches`);
-                    setBranches(response.data.data || []);
-                }
-            } catch (err) {
-                console.error("Failed to load branches", err);
+                const response = await api.get(`/api/v1/organizations/${organizationId}/patients?${params}`, { signal });
+                if (signal.aborted) return;
+                setPatients(response.data.patients || []);
+                setTotal(response.data.total || 0);
+            } catch {
+                if (!signal.aborted) setError('Unable to load patient data. Please try again.');
+            } finally {
+                if (!signal.aborted) setLoading(false);
             }
+        }, page === 1 ? 500 : 0);
+
+        return () => {
+            clearTimeout(timeout);
+            controller.abort();
         };
-        fetchBranches();
-    }, [user]);
-
-    const fetchPatients = async (query = '', branch = '', pageNum = 1) => {
-        setLoading(true);
-        setError('');
-        try {
-            if (!user?.organization_id) return;
-            const offset = (pageNum - 1) * limit;
-            let url = `/organizations/${user.organization_id}/patients?limit=${limit}&offset=${offset}`;
-            if (query) url += `&search=${query}`;
-            if (branch) url += `&branch_id=${branch}`;
-            
-            const response = await api.get(url);
-            setPatients(response.data.data.patients || []);
-            setTotal(response.data.data.total || 0);
-        } catch (err) {
-            console.error("Failed to fetch patients", err);
-            setError('Unable to load patient data. Please try again.');
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    useEffect(() => {
-        const timeoutId = setTimeout(() => {
-            setPage(1);
-            fetchPatients(searchQuery, selectedBranch, 1);
-        }, 500);
-        return () => clearTimeout(timeoutId);
-    }, [searchQuery, selectedBranch]);
-
-    useEffect(() => {
-        if (page > 1) {
-            fetchPatients(searchQuery, selectedBranch, page);
-        }
-    }, [page]);
+    }, [organizationId, limit, page, searchQuery, selectedBranch]);
 
     const handleSearchChange = (e) => {
         setSearchQuery(e.target.value);
+        setPage(1);
     };
 
     const handleBranchChange = (e) => {
         setSelectedBranch(e.target.value);
+        setPage(1);
     };
 
     return (
         <div className="flex h-screen bg-[#F8FAFC] font-sans">
             <OrgAdminSidebar currentPage="patients" />
             
-            <div className="flex-1 flex flex-col overflow-hidden ml-64">
+            <div className="flex-1 flex flex-col overflow-hidden md:ml-64">
                 <header className="bg-white border-b border-slate-200 px-8 py-5 flex justify-between items-center z-10">
                     <div>
                         <h1 className="text-xl font-bold text-slate-900">Patients</h1>

@@ -1,8 +1,8 @@
+import PrescriptionQr from "../components/PrescriptionQr";
+import MedicineAlternativesPanel from "../components/MedicineAlternativesPanel";
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useAuth } from "../hooks/useAuth";
 import { usePrescriptions } from "../context/PrescriptionContext";
-import { prescriptionsApi } from "../api/prescriptions";
+import { recordsApi } from "../api/records";
 
 function formatDate(value) {
   if (!value) return "Not provided";
@@ -36,10 +36,10 @@ function formatText(value) {
 }
 
 function PatientPrescriptions() {
-  const { user } = useAuth();
   const { prescriptions, loading: contextLoading, error: contextError, fetchPrescriptions } = usePrescriptions();
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPrescription, setSelectedPrescription] = useState(null);
+  const [alternativesPrescription, setAlternativesPrescription] = useState(null);
   const [viewMode, setViewMode] = useState("list"); // list, view
   const [toast, setToast] = useState(null);
 
@@ -181,7 +181,7 @@ function PatientPrescriptions() {
                         <span className="font-medium">Organization:</span> {prescription.organization_name || "Vritan Health"}
                       </p>
                       <p className="mt-1 text-sm text-slate-600 flex items-center gap-4">
-                        <span><span className="font-medium">Date:</span> {formatDateTime(prescription.created_at)}</span>
+                        <span><span className="font-medium">Issued:</span> {formatDateTime(prescription.created_at)}</span>
                         {prescription.follow_up_date && (
                           <span className="text-blue-600 bg-blue-50 px-2 py-0.5 rounded">Follow-up: {formatDate(prescription.follow_up_date)}</span>
                         )}
@@ -195,7 +195,14 @@ function PatientPrescriptions() {
                         </div>
                       )}
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAlternativesPrescription(prescription)}
+                        className="px-4 py-2 bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border border-emerald-200 rounded-lg text-sm font-semibold transition-colors shrink-0"
+                      >
+                        Find Affordable Alternatives
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleViewPrescription(prescription)}
@@ -211,26 +218,32 @@ function PatientPrescriptions() {
           ) : null}
         </section>
       </div>
+      <MedicineAlternativesPanel
+        isOpen={Boolean(alternativesPrescription)}
+        onClose={() => setAlternativesPrescription(null)}
+        prescriptionId={alternativesPrescription?.prescription_id || alternativesPrescription?.id}
+        title={`Affordable Alternatives — ${alternativesPrescription?.prescription_id || "Prescription"}`}
+      />
     </div>
   );
 }
 
 function PrescriptionView({ prescription, onBack }) {
   const [downloading, setDownloading] = useState(false);
+  const [printError, setPrintError] = useState("");
+  const [showAlternatives, setShowAlternatives] = useState(false);
 
   // We already have the prescription data from context! No need to fetch details again unless incomplete.
   // The backend should return the full prescription or we should fetch if missing.
   // Let's assume we have what we need, otherwise we can fall back to printing.
 
-  const handleDownloadPDF = async () => {
+  const openPrintablePrescription = async () => {
     try {
       setDownloading(true);
-      await prescriptionsApi.downloadPrescription(prescription.id);
-      // In real life, this might return a blob, which client.js would need to handle. 
-      // For now, if we don't have the blob handling in client.js, we can just trigger print.
-      window.print();
-    } catch (e) {
-      window.print();
+      setPrintError("");
+      await recordsApi.openRecordPreview("/prescriptions/" + encodeURIComponent(prescription.prescription_id) + "/view");
+    } catch (error) {
+      setPrintError(error.message);
     } finally {
       setDownloading(false);
     }
@@ -241,15 +254,23 @@ function PrescriptionView({ prescription, onBack }) {
   return (
     <div className="animate-fade-in max-w-4xl mx-auto pb-12">
       <div>
-        <div className="mb-6 flex justify-between items-center">
+        <div className="mb-6 flex flex-wrap justify-between items-center gap-3">
           <h2 className="text-2xl font-bold text-slate-900">Prescription Details</h2>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAlternatives(true)}
+              className="px-4 py-2 bg-emerald-600 text-white hover:bg-emerald-700 rounded-lg text-sm font-semibold transition-colors shadow-sm"
+            >
+              Find Affordable Alternatives
+            </button>
             <button type="button" onClick={() => window.print()} className="px-4 py-2 bg-slate-100 text-slate-700 hover:bg-slate-200 rounded-lg text-sm font-medium transition-colors">
               Print
             </button>
-            <button type="button" onClick={handleDownloadPDF} disabled={downloading} className="px-4 py-2 bg-blue-100 text-blue-700 hover:bg-blue-200 rounded-lg text-sm font-medium transition-colors">
-              {downloading ? "Downloading..." : "Download PDF"}
+            <button type="button" onClick={openPrintablePrescription} disabled={downloading} className="px-4 py-2 bg-blue-100 text-blue-700 hover:bg-blue-200 rounded-lg text-sm font-medium transition-colors">
+              {downloading ? "Opening…" : "Open printable prescription"}
             </button>
+            {printError && <p role="alert" className="text-sm text-red-700">{printError}</p>}
             <button type="button" onClick={onBack} className="px-4 py-2 border border-slate-300 text-slate-700 hover:bg-slate-50 rounded-lg text-sm font-medium transition-colors">
               Back
             </button>
@@ -341,6 +362,7 @@ function PrescriptionView({ prescription, onBack }) {
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-xs font-bold uppercase text-slate-500">Doctor's Signature</p>
+                  {details.id && <PrescriptionQr prescriptionId={details.id} patientControls />}
                   {details.doctor_signature_url ? (
                     <img src={details.doctor_signature_url} alt="Signature" className="mt-2 h-16 w-auto" />
                   ) : (
@@ -368,6 +390,12 @@ function PrescriptionView({ prescription, onBack }) {
           </div>
         </div>
       </div>
+      <MedicineAlternativesPanel
+        isOpen={showAlternatives}
+        onClose={() => setShowAlternatives(false)}
+        prescriptionId={prescription?.prescription_id || prescription?.id}
+        title={`Affordable Alternatives — ${prescription?.prescription_id || "Prescription"}`}
+      />
     </div>
   );
 }
