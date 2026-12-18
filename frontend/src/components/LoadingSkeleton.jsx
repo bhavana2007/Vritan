@@ -1,5 +1,3 @@
-import React from 'react';
-
 function LoadingSkeleton({ type = 'card', count = 1 }) {
   const elements = Array(count).fill(0);
 

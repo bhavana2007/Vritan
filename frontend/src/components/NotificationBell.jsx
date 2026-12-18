@@ -1,9 +1,9 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { API_BASE, parseFastApiDetail } from "../api";
+import { API_BASE } from "../api";
 import { useAuth } from "../hooks/useAuth";
 
-function NotificationBell({ roleBasePath }) {
+function NotificationBell() {
   const [unreadCount, setUnreadCount] = useState(0);
   const [latest, setLatest] = useState([]);
   const [isOpen, setIsOpen] = useState(false);

@@ -59,47 +59,60 @@ def test_authenticated_voice_reports_missing_provider_and_closes(voice_session, 
             websocket.receive_json()
         assert stopped.value.code == 1000
 
-def test_voice_agent_flow(mocker, voice_session):
-    isolated_client, token, _, _ = voice_session
+def test_live_voice_directory_and_booking(mocker, voice_session, monkeypatch):
+    from datetime import timedelta
+    from appointment_models import DoctorAvailability
+    from appointment_utils import get_current_ist_time
+    from models import Doctor
 
-    # Patch tools so it works dynamically
-    mocker.patch("services.voice.tools.VoiceAgentTools.search_organizations", return_value='{"status": "success", "organizations": [{"id": 1, "name": "Apollo Hospitals"}]}')
-    mocker.patch("services.voice.tools.VoiceAgentTools.search_branches", return_value='{"status": "success", "branches": [{"id": 1, "name": "Main Branch"}]}')
-    mocker.patch("services.voice.tools.VoiceAgentTools.search_departments", return_value='{"status": "success", "departments": [{"id": 1, "name": "Cardiology"}]}')
-    mocker.patch("services.voice.tools.VoiceAgentTools.search_doctors", return_value='{"status": "success", "doctors": [{"id": 1, "name": "Dr. Rao"}]}')
-    mocker.patch("services.voice.tools.VoiceAgentTools.find_available_slots", return_value='{"status": "success", "slots": [{"id": 1, "time": "10:30 AM"}]}')
-    mocker.patch("services.voice.tools.VoiceAgentTools.book_appointment", return_value='{"status": "success"}')
-    
-    # Patch process_user_input to use the explicit deterministic test utility
-    async def mock_process(self, text):
-        return self._fallback_rule_based_processor(text)
-    mocker.patch("services.voice.agent.VoiceAgentCore.process_user_input", mock_process)
-    
+    isolated_client, token, _, engine = voice_session
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic")
+    provider = mocker.patch("google.genai.Client")
+    book = mocker.patch("services.voice.tools.VoiceAgentTools.book_appointment", return_value='{"status": "success"}')
     with isolated_client.websocket_connect("/voice/ws", subprotocols=["vritan.voice", token]) as websocket:
-        # Initial greeting
-        data = websocket.receive_json()
-        assert data["type"] == "SPEAKING"
-        assert "Hello Test Patient" in data["text"]
-        
-        # Search cardiology
-        websocket.send_json({"text": "I need a cardiologist"})
-        data = websocket.receive_json()
-        assert data["type"] == "THINKING"
-        
-        data = websocket.receive_json()
-        assert data["type"] == "SPEAKING"
-        assert "Would you like me to book this appointment" in data["text"]
-        assert data["state"]["appointment_state"] == "READY_FOR_CONFIRMATION"
-        
-        # Confirm booking
-        websocket.send_json({"text": "Yes, confirm it"})
-        data = websocket.receive_json()
-        assert data["type"] == "THINKING"
-        
-        data = websocket.receive_json()
-        assert data["type"] == "SPEAKING"
-        assert "booked successfully" in data["text"]
-        assert data["state"]["appointment_state"] == "BOOKED"
+        assert websocket.receive_json()["type"] == "SPEAKING"
+
+        def ask(text):
+            websocket.send_json({"text": text})
+            assert websocket.receive_json()["type"] == "THINKING"
+            return websocket.receive_json()
+
+        lookup = "Find Dr. Mira Sample"
+        assert "couldn't find" in ask(lookup)["text"]
+        with Session(engine) as writer:
+            user = User(role="doctor", verification_status="PENDING")
+            writer.add(user)
+            writer.flush()
+            doctor_id = user.id
+            doctor = Doctor(user_id=user.id, full_name="Mira Sample", specialization="Cardiology",
+                            practice_type="Independent Clinic", medical_license_number="TEST-VOICE-01",
+                            is_verified=False, verification_status="PENDING")
+            writer.add(doctor)
+            writer.commit()
+            assert "couldn't find" in ask(lookup)["text"]
+            user.verification_status = doctor.verification_status = "APPROVED"
+            doctor.is_verified = True
+            writer.commit()
+            data = ask(lookup)
+            assert "Mira Sample" in data["text"] and "no open" in data["text"]
+            assert data["state"]["appointment_state"] == "IDLE"
+            tomorrow = get_current_ist_time().date() + timedelta(days=1)
+            writer.add(DoctorAvailability(doctor_id=doctor_id, day_of_week=tomorrow.weekday(),
+                                          start_time="10:00", end_time="10:30", slot_duration_minutes=30))
+            writer.commit()
+            data = ask(lookup)
+            assert data["state"]["appointment_state"] == "READY_FOR_CONFIRMATION"
+            assert data["state"]["doctor"] == doctor_id
+            assert data["state"]["time"] == "10:00 AM"
+            book.assert_not_called()
+            assert ask("Yes, please")["state"]["appointment_state"] == "BOOKED"
+            book.assert_called_once()
+            user.verification_status = "SUSPENDED"
+            writer.commit()
+            data = ask(lookup)
+            assert "couldn't find" in data["text"]
+            assert data["state"]["candidate_options"] == [] and data["state"]["slot"] is None
+            provider.return_value.chats.create.return_value.send_message.assert_not_called()
 
 
 def test_suspension_closes_an_open_voice_session(mocker, voice_session):

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../hooks/useAuth";
-import { usePatientProfile } from "../context/PatientProfileContext";
-import { useNotifications } from "../context/NotificationContext";
+import { usePatientProfile } from "../context/patientProfile";
+import { useNotifications } from "../context/notifications";
 import { patientApi } from "../api/patient";
 import LocationActions from "../components/LocationActions";
 

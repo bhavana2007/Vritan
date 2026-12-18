@@ -122,8 +122,9 @@ def _validate_reader(db: Session, user_id: int, role: str):
             return admin
     else:
         user = db.get(User, user_id)
-        if user and user.role == role and user.verification_status not in ("REJECTED", "SUSPENDED"):
-            return user
+        if user and user.role == role:
+            if role == "patient" or (user.verification_status or "").upper() in ("APPROVED", "VERIFIED"):
+                return user
     raise HTTPException(status_code=403, detail="Invalid or inactive account")
 
 
@@ -383,6 +384,7 @@ def create_prescription(
         
     # Refresh to get medicines
     db.refresh(new_prescription)
+    _sync_prescription_surveillance(db, new_prescription, revision=1)
     
     return new_prescription
 
@@ -457,6 +459,23 @@ def list_prescriptions(
     log_privacy_event(db, actor_id=user_id, actor_role=user_role, resource="prescription_collection",
                       resource_id=user_id, action="prescription_read")
     return prescriptions
+
+
+def _sync_prescription_surveillance(db: Session, prescription: Prescription, revision: int = 1):
+    try:
+        from services.surveillance_pipeline import enqueue_surveillance_job, process_surveillance_job
+        job = enqueue_surveillance_job(
+            db,
+            source_type="prescription",
+            source_id=prescription.id,
+            source_revision=revision,
+            patient_id=prescription.patient_id,
+        )
+        if job and job.status == "queued":
+            process_surveillance_job(db, job, allow_gemini=False)
+        db.commit()
+    except Exception:
+        db.rollback()
 
 
 @router.put("/{prescription_id}", response_model=PrescriptionResponse)
@@ -552,6 +571,12 @@ def update_prescription(
     prescription.updated_by = user_id
     db.commit()
     db.refresh(prescription)
+    try:
+        from surveillance_models import SurveillanceJob
+        prior_count = db.query(SurveillanceJob).filter_by(source_type="prescription", source_id=prescription.id).count()
+        _sync_prescription_surveillance(db, prescription, revision=prior_count + 1)
+    except Exception:
+        db.rollback()
     
     # Log activity
     doctor = db.query(Doctor).filter(Doctor.user_id == user_id).first()
@@ -1165,6 +1190,32 @@ def finalize_prescription(
             category="Pharmacy", type="success", priority="High", action_url="/dashboard/prescriptions",
         ))
         db.commit()
+        try:
+            from services.surveillance_pipeline import upsert_consultation_report
+            apt_obj = None
+            if req.appointment_id:
+                apt_match = Appointment.id == int(req.appointment_id) if req.appointment_id.isdecimal() else Appointment.appointment_uid == req.appointment_id
+                apt_obj = db.query(Appointment).filter(apt_match, Appointment.is_deleted.is_(False)).first()
+            if apt_obj:
+                upsert_consultation_report(
+                    db,
+                    apt_obj,
+                    user_id,
+                    {
+                        "prescription_id": rx.id,
+                        "final_diagnosis": req.diagnosis,
+                        "chief_complaints": req.chief_complaint,
+                        "clinical_description": req.clinical_notes,
+                        "follow_up_recommendations": req.follow_up_notes,
+                    },
+                    finalize=True,
+                    change_reason="prescription_finalized",
+                )
+                db.commit()
+            else:
+                _sync_prescription_surveillance(db, rx, revision=1)
+        except Exception:
+            db.rollback()
 
     return {
         "status": "FINALIZED",

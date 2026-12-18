@@ -1,8 +1,11 @@
 from settings import local_debug
+from contextlib import nullcontext
+import gc
 import os
 import re
 import shutil
 from tempfile import TemporaryDirectory
+import threading
 import time
 from pathlib import Path
 from typing import Literal
@@ -25,6 +28,11 @@ from services.private_files import DOCUMENT_TYPES
 OCR_API_URL = "https://api.ocr.space/parse/image"
 OCR_API_KEY = os.getenv("OCR_SPACE_API_KEY")
 MAX_OCR_PAGES = 3
+_HOSTED_HEAVY_OCR_SEMAPHORE = threading.Semaphore(1)
+
+
+def _hosted_heavy_ocr_guard():
+    return _HOSTED_HEAVY_OCR_SEMAPHORE if hosted() else nullcontext()
 
 OCRErrorType = Literal[
     "providers_disabled",
@@ -204,45 +212,54 @@ def preprocess_image_cv2(file_path: Path) -> Path:
         return file_path
 
     try:
-        with Image.open(file_path) as source:
-            if hosted() and source.width * source.height > 4_000_000:
-                return file_path
-            normalized, _ = _normalize_pil_for_ocr(source)
-        normalized.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
-        if normalized.mode == "L":
-            bgr = cv2.cvtColor(np.asarray(normalized), cv2.COLOR_GRAY2BGR)
-        else:
-            bgr = cv2.cvtColor(np.asarray(normalized), cv2.COLOR_RGB2BGR)
+        with _hosted_heavy_ocr_guard():
+            with Image.open(file_path) as source:
+                if hosted() and source.width * source.height > 4_000_000:
+                    return file_path
+                normalized, _ = _normalize_pil_for_ocr(source)
+            max_dim = 1600 if hosted() else 2200
+            normalized.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            if normalized.mode == "L":
+                bgr = cv2.cvtColor(np.asarray(normalized), cv2.COLOR_GRAY2BGR)
+            else:
+                bgr = cv2.cvtColor(np.asarray(normalized), cv2.COLOR_RGB2BGR)
+            normalized.close()
 
-        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        baseline_score = _estimate_image_score(gray)
+            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            del bgr
+            baseline_score = _estimate_image_score(gray)
 
-        # Perspective & deskew on working copy
-        warped = _correct_perspective(gray)
-        deskewed = deskew_image(warped)
+            # Perspective & deskew on working copy
+            warped = _correct_perspective(gray)
+            del gray
+            deskewed = deskew_image(warped)
+            del warped
 
-        # Gentle background illumination normalization + CLAHE where contrast/lighting is uneven or dim
-        candidate = deskewed
-        if candidate.std() < 44 or candidate.mean() < 155 or candidate.mean() > 235:
-            clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(candidate)
-            candidate = clahe
+            # Gentle background illumination normalization + CLAHE where contrast/lighting is uneven or dim
+            candidate = deskewed
+            if candidate.std() < 44 or candidate.mean() < 155 or candidate.mean() > 235:
+                candidate = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(candidate)
 
-        # Light edge-preserving denoising only when beneficial
-        smoothed = cv2.bilateralFilter(candidate, d=5, sigmaColor=35, sigmaSpace=35)
-        noise = cv2.absdiff(candidate, smoothed)
-        if np.mean(noise > 18) > 0.18:
-            candidate = smoothed
+            # Light edge-preserving denoising only when beneficial
+            smoothed = cv2.bilateralFilter(candidate, d=5, sigmaColor=35, sigmaSpace=35)
+            noise = cv2.absdiff(candidate, smoothed)
+            if np.mean(noise > 18) > 0.18:
+                candidate = smoothed
+            del smoothed, noise
 
-        enhanced_score = _estimate_image_score(candidate)
-        final_img = candidate if enhanced_score >= baseline_score * 0.90 else deskewed
+            enhanced_score = _estimate_image_score(candidate)
+            final_img = candidate if enhanced_score >= baseline_score * 0.90 else deskewed
 
-        out_ext = ".jpg" if file_path.suffix.lower() == ".webp" else file_path.suffix.lower()
-        preprocessed_path = file_path.parent / f"{file_path.stem}_cv2{out_ext}"
-        cv2.imwrite(str(preprocessed_path), final_img)
-        if preprocessed_path.exists():
-            local_debug("[PREPROCESS] OpenCV enhancement completed")
-            return preprocessed_path
-        return file_path
+            out_ext = ".jpg" if file_path.suffix.lower() == ".webp" else file_path.suffix.lower()
+            preprocessed_path = file_path.parent / f"{file_path.stem}_cv2{out_ext}"
+            cv2.imwrite(str(preprocessed_path), final_img)
+            del final_img, candidate, deskewed
+            if hosted():
+                gc.collect()
+            if preprocessed_path.exists():
+                local_debug("[PREPROCESS] OpenCV enhancement completed")
+                return preprocessed_path
+            return file_path
     except Exception as e:
         local_debug(f"[PREPROCESS] OpenCV error: {e}")
         return file_path
@@ -381,12 +398,16 @@ def _render_pdf_pages_pymupdf(pdf_path: Path, output_dir: Path, max_pages: int =
         import fitz  # PyMuPDF
         zoom = 150 / 72 if hosted() else 200 / 72
         matrix = fitz.Matrix(zoom, zoom)
-        with fitz.open(pdf_path) as doc:
-            for i in range(min(len(doc), max_pages)):
-                pix = doc[i].get_pixmap(matrix=matrix, alpha=False)
-                page_path = output_dir / f"{pdf_path.stem}_fitz_page_{i}.jpg"
-                pix.save(str(page_path))
-                rendered.append(page_path)
+        with _hosted_heavy_ocr_guard():
+            with fitz.open(pdf_path) as doc:
+                for i in range(min(len(doc), max_pages)):
+                    pix = doc[i].get_pixmap(matrix=matrix, alpha=False)
+                    page_path = output_dir / f"{pdf_path.stem}_fitz_page_{i}.jpg"
+                    pix.save(str(page_path))
+                    pix = None
+                    rendered.append(page_path)
+            if hosted():
+                gc.collect()
     except Exception as e:
         local_debug(f"[OCR] PyMuPDF page rendering failed: {e}")
     return rendered

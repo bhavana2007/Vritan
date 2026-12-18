@@ -1,5 +1,3 @@
-import React from "react";
-
 export function StatCard({ title, value, icon, color = "emerald", description }) {
   const colorMap = {
     emerald: "bg-green-50 text-green-700 border-green-200",

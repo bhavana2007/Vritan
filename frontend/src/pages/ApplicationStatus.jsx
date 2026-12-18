@@ -1,5 +1,5 @@
-import { API_BASE, stagingHeaders } from "../api";
-import { useState, useEffect, useRef } from "react";
+import { apiClient, formatApiError } from "../api/client";
+import { useState, useEffect } from "react";
 import { useSearchParams, Link } from "react-router-dom";
 
 const STATUS_CONFIG = {
@@ -194,41 +194,90 @@ function TimelineItem({ entry, isLast }) {
 export default function ApplicationStatus() {
   const [searchParams] = useSearchParams();
   const initialId = searchParams.get("app_id") || "";
-  const [appId, setAppId] = useState(initialId);
   const [inputVal, setInputVal] = useState(initialId);
+  const [emailVal, setEmailVal] = useState("");
+  const [otpVal, setOtpVal] = useState("");
+  const [otpRequested, setOtpRequested] = useState(false);
+  const [otpRequestLoading, setOtpRequestLoading] = useState(false);
+  const [infoNotice, setInfoNotice] = useState("");
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
+  const accountAuthHeaders = () => {
+    const accountToken = localStorage.getItem("vritan_account_token");
+    return accountToken ? { "X-Account-Authorization": `Bearer ${accountToken}` } : {};
+  };
 
-  const lookup = async (id) => {
+  const lookup = async (id, email = "", otp = "") => {
     const trimmed = (id || "").trim().toUpperCase();
+    const trimmedEmail = (email || "").trim().toLowerCase();
+    const trimmedOtp = (otp || "").trim();
     if (!trimmed) {
       setError("Please enter your Application ID.");
+      return;
+    }
+    if ((trimmedEmail && !trimmedOtp) || (trimmedOtp && !trimmedEmail)) {
+      setError("Enter both your registered official email and the 6-digit verification code sent to it.");
       return;
     }
     setLoading(true);
     setError("");
     setData(null);
     try {
-      const res = await fetch(`${API_BASE}/application-status?app_id=${encodeURIComponent(trimmed)}`, {
-        headers: stagingHeaders("/application-status"), signal: AbortSignal.timeout(15000),
-      });
-      const json = await res.json();
-      if (!res.ok) {
-        setError(json.detail || "Application not found. Please check your ID.");
-        return;
+      const payload = { app_id: trimmed };
+      if (trimmedEmail && trimmedOtp) {
+        payload.email = trimmedEmail;
+        payload.otp = trimmedOtp;
       }
+      const json = await apiClient.post("/application-status", payload, {
+        headers: accountAuthHeaders(),
+        redirectOnUnauthorized: false,
+      });
       setData(json);
-    } catch {
-      setError("Unable to connect to the server. Please try again.");
+    } catch (err) {
+      const formatted = formatApiError(err, "Application not found. Please check your Application ID and verification details.");
+      setError(`${formatted.title}: ${formatted.message}`);
     } finally {
       setLoading(false);
     }
   };
 
+  const requestOtp = async () => {
+    const trimmed = (inputVal || "").trim().toUpperCase();
+    const trimmedEmail = (emailVal || "").trim().toLowerCase();
+    if (!trimmed) {
+      setError("Please enter your Application ID before requesting a verification code.");
+      return;
+    }
+    if (!trimmedEmail) {
+      setError("Please enter your registered official email address.");
+      return;
+    }
+    setOtpRequestLoading(true);
+    setError("");
+    setInfoNotice("");
+    try {
+      const json = await apiClient.post(
+        "/application-status/request-otp",
+        { app_id: trimmed, email: trimmedEmail },
+        { redirectOnUnauthorized: false },
+      );
+      setOtpRequested(true);
+      setInfoNotice(
+        json?.message ||
+          "If an application matching those details exists, a 6-digit verification code has been sent to the registered email.",
+      );
+    } catch (err) {
+      const formatted = formatApiError(err, "Unable to send verification code right now.");
+      setError(`${formatted.title}: ${formatted.message}`);
+    } finally {
+      setOtpRequestLoading(false);
+    }
+  };
+
   useEffect(() => {
-    if (initialId) lookup(initialId);
+    if (initialId) void lookup(initialId, "", "");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -269,19 +318,22 @@ export default function ApplicationStatus() {
         }}
       >
         <label
+          htmlFor="app-status-id"
           style={{ display: "block", fontWeight: 700, fontSize: 13, color: "#374151", marginBottom: 8 }}
         >
           Application ID
         </label>
         <div style={{ display: "flex", gap: 10 }}>
           <input
+            id="app-status-id"
             type="text"
             value={inputVal}
             onChange={(e) => setInputVal(e.target.value.toUpperCase())}
-            onKeyDown={(e) => e.key === "Enter" && lookup(inputVal)}
-            placeholder="VR-APP-2026-000038"
+            onKeyDown={(e) => e.key === "Enter" && lookup(inputVal, "", "")}
+            placeholder="VR-APP-4F9A2C8E1B0D"
             style={{
               flex: 1,
+              boxSizing: "border-box",
               padding: "12px 16px",
               borderRadius: 10,
               border: "1.5px solid #e2e8f0",
@@ -294,10 +346,10 @@ export default function ApplicationStatus() {
             }}
           />
           <button
-            onClick={() => lookup(inputVal)}
+            onClick={() => lookup(inputVal, "", "")}
             disabled={loading}
             style={{
-              padding: "12px 24px",
+              padding: "12px 22px",
               background: "linear-gradient(135deg, #059669, #047857)",
               color: "#fff",
               border: "none",
@@ -312,9 +364,153 @@ export default function ApplicationStatus() {
             {loading ? "Checking…" : "Check Status"}
           </button>
         </div>
-        <p style={{ margin: "10px 0 0", fontSize: 12, color: "#94a3b8" }}>
-          Your Application ID was shown after submitting your registration. It looks like{" "}
-          <code style={{ fontWeight: 700, color: "#059669" }}>VR-APP-2026-000001</code>
+
+        {/* Ownership Proof via Email OTP */}
+        <div
+          style={{
+            marginTop: 18,
+            paddingTop: 16,
+            borderTop: "1px solid #f1f5f9",
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+            <label
+              htmlFor="app-status-email"
+              style={{ fontWeight: 700, fontSize: 13, color: "#374151" }}
+            >
+              Verify Ownership via Email OTP
+            </label>
+            <span style={{ fontSize: 11, color: "#64748b" }}>
+              Required for full details or legacy <code style={{ fontWeight: 700 }}>VR-APP-YYYY-NNNNNN</code> IDs
+            </span>
+          </div>
+          <div style={{ display: "flex", gap: 10 }}>
+            <input
+              id="app-status-email"
+              type="email"
+              autoComplete="email"
+              value={emailVal}
+              onChange={(e) => setEmailVal(e.target.value)}
+              placeholder="official@hospital.org"
+              style={{
+                flex: 1,
+                padding: "10px 14px",
+                borderRadius: 10,
+                border: "1.5px solid #e2e8f0",
+                fontSize: 14,
+                fontWeight: 600,
+                outline: "none",
+                color: "#0f172a",
+              }}
+            />
+            <button
+              type="button"
+              onClick={requestOtp}
+              disabled={otpRequestLoading}
+              style={{
+                padding: "10px 16px",
+                background: "#ecfdf5",
+                color: "#065f46",
+                border: "1.5px solid #a7f3d0",
+                borderRadius: 10,
+                fontWeight: 700,
+                fontSize: 13,
+                cursor: otpRequestLoading ? "not-allowed" : "pointer",
+                opacity: otpRequestLoading ? 0.7 : 1,
+                whiteSpace: "nowrap",
+              }}
+            >
+              {otpRequestLoading ? "Sending…" : otpRequested ? "Resend Code" : "Send Verification Code"}
+            </button>
+          </div>
+
+          {(otpRequested || otpVal) ? (
+            <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+              <input
+                id="app-status-otp"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={otpVal}
+                onChange={(e) => setOtpVal(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                onKeyDown={(e) => e.key === "Enter" && lookup(inputVal, emailVal, otpVal)}
+                placeholder="6-digit OTP"
+                style={{
+                  flex: 1,
+                  padding: "10px 14px",
+                  borderRadius: 10,
+                  border: "1.5px solid #e2e8f0",
+                  fontSize: 15,
+                  fontWeight: 700,
+                  fontFamily: "monospace",
+                  letterSpacing: "4px",
+                  outline: "none",
+                  color: "#0f172a",
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => lookup(inputVal, emailVal, otpVal)}
+                disabled={loading || otpVal.length !== 6}
+                style={{
+                  padding: "10px 18px",
+                  background: "linear-gradient(135deg, #059669, #047857)",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: 10,
+                  fontWeight: 700,
+                  fontSize: 13,
+                  cursor: loading || otpVal.length !== 6 ? "not-allowed" : "pointer",
+                  opacity: loading || otpVal.length !== 6 ? 0.65 : 1,
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {loading ? "Verifying…" : "Verify & Unlock Details"}
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setOtpRequested(true)}
+              style={{
+                alignSelf: "flex-start",
+                background: "transparent",
+                border: "none",
+                padding: 0,
+                color: "#059669",
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              Already have a verification code? Enter OTP
+            </button>
+          )}
+        </div>
+
+        {infoNotice && (
+          <div
+            style={{
+              marginTop: 12,
+              padding: "10px 14px",
+              borderRadius: 10,
+              background: "#ecfdf5",
+              border: "1px solid #a7f3d0",
+              color: "#065f46",
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          >
+            {infoNotice}
+          </div>
+        )}
+
+        <p style={{ margin: "12px 0 0", fontSize: 12, color: "#94a3b8" }}>
+          Signed-in applicants (<Link to="/account" style={{ color: "#059669", fontWeight: 700 }}>Account</Link> or{" "}
+          <Link to="/login/hospital" style={{ color: "#059669", fontWeight: 700 }}>Hospital Sign In</Link>) unlock full details automatically.
         </p>
       </div>
 
@@ -362,11 +558,31 @@ export default function ApplicationStatus() {
             <div style={{ fontSize: 12, fontWeight: 700, color: "#a7f3d0", letterSpacing: 1, textTransform: "uppercase", marginBottom: 4 }}>
               Application {data.application_id}
             </div>
-            <div style={{ fontSize: 22, fontWeight: 900 }}>{data.organization_name}</div>
-            <div style={{ fontSize: 13, color: "#d1fae5", marginTop: 4 }}>{data.organization_type}</div>
+            <div style={{ fontSize: 22, fontWeight: 900 }}>
+              {data.organization_name || "Hospital Organization Application"}
+            </div>
+            {data.organization_type && (
+              <div style={{ fontSize: 13, color: "#d1fae5", marginTop: 4 }}>{data.organization_type}</div>
+            )}
           </div>
 
           <div style={{ padding: "28px 32px" }}>
+            {data.proof_required && (
+              <div
+                style={{
+                  background: "#fffbeb",
+                  border: "1px solid #fde68a",
+                  borderRadius: 10,
+                  padding: "12px 16px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: "#92400e",
+                  marginBottom: 20,
+                }}
+              >
+                🔒 Limited public summary shown. Request and verify an email OTP above (or sign in as the applicant) to unlock organization details, Vritan ID, and timeline.
+              </div>
+            )}
             {/* Status Badge */}
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 24 }}>
               <span style={{ fontWeight: 700, fontSize: 14, color: "#374151" }}>Current Status</span>

@@ -1,40 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { appointmentsApi } from '../../api/appointments';
-
-const getTodayDateString = () => {
-    const today = new Date();
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Kolkata',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-    });
-    return formatter.format(today);
-};
-
-const getNextDays = (numDays) => {
-    const days = [];
-    const formatter = new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Kolkata',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-    });
-    const today = new Date();
-    // Getting current time in IST
-    const istTime = new Date(today.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-    
-    for (let i = 0; i < numDays; i++) {
-        const date = new Date(istTime);
-        date.setDate(date.getDate() + i);
-        
-        const yyyy = date.getFullYear();
-        const mm = String(date.getMonth() + 1).padStart(2, '0');
-        const dd = String(date.getDate()).padStart(2, '0');
-        days.push(`${yyyy}-${mm}-${dd}`);
-    }
-    return days;
-};
 
 const SlotSelect = ({ data, onNext, onBack }) => {
     const selectedDate = data.date;
@@ -62,7 +27,7 @@ const SlotSelect = ({ data, onNext, onBack }) => {
             setError(null);
             setLockedSlot(null);
             try {
-                const res = await appointmentsApi.getAvailableSlots(doctorId, selectedDate);
+                const res = await appointmentsApi.getAvailableSlots(doctorId, selectedDate, data.branch?.id);
                 setSlotsRaw(res || []);
             } catch (err) {
                 console.error(err);
@@ -72,7 +37,7 @@ const SlotSelect = ({ data, onNext, onBack }) => {
             }
         };
         fetchSlots();
-    }, [data.doctor, selectedDate]);
+    }, [data.doctor, data.branch?.id, selectedDate]);
 
     useEffect(() => {
         let timer;
@@ -91,6 +56,7 @@ const SlotSelect = ({ data, onNext, onBack }) => {
         try {
             const res = await appointmentsApi.lockSlot({
                 doctor_id: data.doctor?.user_id || data.doctor?.id,
+                branch_id: data.branch?.id ?? null,
                 date: selectedDate,
                 start_time: slot.time
             });

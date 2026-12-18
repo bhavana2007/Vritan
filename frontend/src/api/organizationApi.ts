@@ -59,6 +59,10 @@ export const organizationApi = {
     removeDoctor: async (orgIdOrVritanId: string, doctorId: number) => {
         return apiClient.delete(`/api/v1/organizations/${orgIdOrVritanId}/doctors/${doctorId}`);
     },
+    assignDoctorDepartment: (orgId: string, doctorId: number, branchId: number, departmentId: number) =>
+        apiClient.put(`/api/v1/organizations/${orgId}/doctors/${doctorId}/department`, {
+            branch_id: branchId, department_id: departmentId,
+        }),
     transferDoctor: async (orgIdOrVritanId: string, doctorId: number, payload: any) => {
         return apiClient.put(`/api/v1/organizations/${orgIdOrVritanId}/doctors/${doctorId}/transfer`, payload);
     },

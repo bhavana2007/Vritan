@@ -20,6 +20,7 @@ from routers import doctor as doctor_router # New router
 from routers import prescriptions as prescriptions_router
 from routers import lab as lab_router
 from routers import notifications as notifications_router
+from routers.api.v1.notifications import preferences_router
 from routers import profile as profile_router
 from routers import appointments as appointments_router # New API router
 from routers import organization as organization_router
@@ -93,8 +94,23 @@ async def lifespan(_app):
                 raise RuntimeError("Database startup validation failed. Check connectivity and schema version") from None
         if app_environment() != "test" or PRESERVE_MANUAL_SQLITE:
             from services.stakeholder_notices import run_worker
+            from services.surveillance_pipeline import process_due_surveillance_jobs
 
-            notice_worker = asyncio.create_task(run_worker(stop_notices))
+            async def _run_workers(stop):
+                async def _surv_loop():
+                    while not stop.is_set():
+                        try:
+                            await asyncio.to_thread(process_due_surveillance_jobs)
+                        except Exception:
+                            logging.getLogger(__name__).warning("Surveillance worker will retry polling")
+                        try:
+                            await asyncio.wait_for(stop.wait(), timeout=10)
+                        except TimeoutError:
+                            pass
+
+                await asyncio.gather(run_worker(stop), _surv_loop())
+
+            notice_worker = asyncio.create_task(_run_workers(stop_notices))
         yield
     finally:
         if notice_worker is not None:
@@ -129,6 +145,9 @@ if not IS_PRODUCTION and not PRESERVE_MANUAL_SQLITE:
         tables=[table for table in Base.metadata.sorted_tables if table.name not in PHARMACY_FULFILLMENT_TABLES],
     )
 elif not IS_PRODUCTION and PRESERVE_MANUAL_SQLITE:
+    from staging_migrate import migrate_sqlite_surveillance
+
+    migrate_sqlite_surveillance(engine)
     # Create only the additive tables needed by this staging copy.
     Base.metadata.create_all(
         bind=engine,
@@ -850,6 +869,7 @@ app.include_router(diagnostic_router.router)
 app.include_router(diagnostic_results.router)
 app.include_router(laboratory_affiliations.router)
 app.include_router(notifications_router.router)
+app.include_router(preferences_router)
 app.include_router(profile_router.router)
 app.include_router(profile_router.avatar_router)
 app.include_router(appointments_router.router)

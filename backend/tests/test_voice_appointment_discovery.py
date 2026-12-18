@@ -86,7 +86,7 @@ def _seed_bhimavaram_and_vijayawada(db):
         db.add(dept)
         db.flush()
 
-        d_user = User(role="doctor", email=f"syn-doc-{idx}@example.invalid")
+        d_user = User(role="doctor", verification_status="APPROVED", email=f"syn-doc-{idx}@example.invalid")
         db.add(d_user)
         db.flush()
 
@@ -355,3 +355,80 @@ def test_voice_reads_back_existing_appointment_before_changing_it(db, action):
     asyncio.run(agent.process_user_input("Yes, please"))
     mutation.assert_called_once()
     assert mutation.call_args.kwargs["appointment_uid"] == "APT-TEST"
+
+
+def test_live_directory_keeps_unscheduled_doctors_separate_from_offers(db):
+    patient, _, doctors, tomorrow = _seed_bhimavaram_and_vijayawada(db)
+    cardio = doctors["Cardiology"]
+    user = User(role="doctor", verification_status="APPROVED")
+    db.add(user)
+    db.flush()
+    db.add(Doctor(user_id=user.id, full_name="Mira Sample", specialization="Cardiology",
+                  medical_license_number="TEST-MIXED", is_verified=True, verification_status="APPROVED",
+                  practice_type="Hospital / Healthcare Organization"))
+    db.add(BranchDoctorAffiliation(doctor_id=user.id, branch_id=cardio["branch_id"],
+                                   department_id=cardio["department_id"], status="ACTIVE"))
+    db.add(DoctorAvailability(doctor_id=user.id, branch_id=None, day_of_week=tomorrow.weekday(),
+                              start_time="10:00", end_time="11:00", slot_duration_minutes=30))
+    db.commit()
+    agent = VoiceAgentCore(db, patient)
+    agent.client = True
+    agent.chat = MagicMock()
+    tools = agent.tools_handler
+    directory = json.loads(tools.search_doctors(cardio["department_id"]))
+    assert {d["id"] for d in directory["doctors"]} == {user.id, cardio["doctor_id"]}
+    result = json.loads(tools.find_doctor_appointment(specialty="cardiology", city="Bhimavaram"))
+    assert [d["doctor_id"] for d in result["doctors_without_slots"]] == [user.id]
+    assert [d["doctor_id"] for d in result["options"]] == [cardio["doctor_id"]]
+    assert "Mira Sample" in agent._apply_discovery(result)
+    assert agent.state["doctor"] == cardio["doctor_id"]
+    assert not json.loads(tools.find_available_slots(user.id, tomorrow.isoformat()))["slots"]
+
+    # Asking about a different clinician must not read back or leave the
+    # previous offer available for confirmation.
+    reply = asyncio.run(agent.process_user_input("What is the fee for Dr. Mira Sample?"))
+    assert "Mira Sample" in reply and "600" not in reply
+    assert not agent.current_offer and agent.state["slot"] is None
+    assert "couldn't find" in asyncio.run(agent.process_user_input("Find Dr. Mira Sample Rao"))
+
+    agent.state["preferences"]["city"] = "Vijayawada"
+    reply = asyncio.run(agent.process_user_input("Is Mira Sample available at Synthetic Vritan Heart Hospital?"))
+    assert "Mira Sample" in reply and "Bhimavaram Main" in reply and "no open" in reply
+    assert not agent.current_offer and not agent.state["candidate_options"]
+    assert agent.state["slot"] is None and agent.state["appointment_state"] == "IDLE"
+    fallback = agent._try_resilient_fallback("Find Doctor Mira Sample", None)
+    assert "Mira Sample" in fallback and "no open" in fallback
+    assert "couldn't find" in asyncio.run(agent.process_user_input("Find Dr. Unknown Person"))
+    assert json.loads(tools.find_doctor_appointment(
+        doctor_name="Mira Sample", hospital_name="Synthetic Coastal Care Hospital"
+    ))["status"] == "NO_MATCHING_HOSPITAL"
+    assert json.loads(tools.find_doctor_appointment(doctor_name="Mir"))["status"] == "NO_MATCHING_DOCTOR"
+    assert db.query(Appointment).count() == 0
+
+
+def test_voice_slot_selection_rechecks_branch_and_approval(db):
+    patient, _, doctors, tomorrow = _seed_bhimavaram_and_vijayawada(db)
+    original, other = doctors["Cardiology"], doctors["Nephrology"]
+    doctor_id = original["doctor_id"]
+    db.add(BranchDoctorAffiliation(doctor_id=doctor_id, branch_id=other["branch_id"],
+                                   department_id=other["department_id"], status="ACTIVE"))
+    db.add(DoctorAvailability(doctor_id=doctor_id, branch_id=other["branch_id"], day_of_week=tomorrow.weekday(),
+                              start_time="14:00", end_time="15:00", slot_duration_minutes=30))
+    db.commit()
+    tools = VoiceAgentCore(db, patient).tools_handler
+    date_str = tomorrow.isoformat()
+    slots = json.loads(tools.find_available_slots(doctor_id, date_str, branch_id=other["branch_id"]))["slots"]
+    assert len(slots) == 2 and all(s["branch_id"] == other["branch_id"] for s in slots)
+    args = dict(doctor_id=doctor_id, date=date_str, time=slots[0]["time"], slot_id=slots[0]["id"])
+    selected = json.loads(tools.select_appointment_slot(**args))
+    assert selected["branch_id"] == other["branch_id"] and selected["department_id"] == other["department_id"]
+    assert not json.loads(tools.select_appointment_slot(**args, branch_id=original["branch_id"]))["success"]
+    assert not json.loads(tools.select_appointment_slot(**{**args, "slot_id": slots[1]["id"]}))["success"]
+    db.get(Branch, other["branch_id"]).is_active = False
+    db.commit()
+    assert not json.loads(tools.select_appointment_slot(**args))["success"]
+    rejected = json.loads(tools.book_appointment(**args, appointment_type="Hospital",
+                          branch_id=other["branch_id"], organization_id=other["organization_id"],
+                          department_id=other["department_id"]))
+    assert rejected["status_code"] == 409
+    assert db.query(Appointment).count() == 0

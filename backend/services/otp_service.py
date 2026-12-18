@@ -433,3 +433,39 @@ def correct_verification_email(db, email, new_email, password, account_authoriza
         db.rollback()
         raise HTTPException(409, "That email address is unavailable.") from None
     return {"email": new_email, **delivery_response(delivery)}
+
+
+def request_application_status_otp(db: Session, org: Organization, owner_user: User, email: str):
+    """Issue a bounded 6-digit OTP to prove email ownership before application status disclosure."""
+    email_clean = (email or "").strip().lower()
+    locked_user = lock_user(db, user_id=owner_user.id)
+    if not locked_user:
+        return None
+    purpose = f"APP_STATUS:{org.id}"
+    return issue_email_code(
+        db,
+        locked_user,
+        email_clean,
+        purpose,
+        _send_otp_for_user(locked_user.role),
+        require_pending=False,
+    )
+
+
+def verify_application_status_otp(db: Session, org: Organization, owner_user: User, email: str, otp: str) -> None:
+    """Verify and consume an application-status email OTP under user row lock."""
+    email_clean = (email or "").strip().lower()
+    locked_user = lock_user(db, user_id=owner_user.id)
+    if not locked_user:
+        raise HTTPException(400, "No active code. Request a new code.")
+    verify_email_code(db, locked_user, email_clean, f"APP_STATUS:{org.id}", (otp or "").strip(), consume=True)
+    db.add(AuditLog(
+        user_id=locked_user.id,
+        organization_id=org.id,
+        event_type="APPLICATION_STATUS_OTP_VERIFIED",
+        entity_type="ORGANIZATION",
+        entity_id=str(org.id),
+        action=json.dumps({"actor_id": locked_user.id, "actor_role": locked_user.role}),
+        status="SUCCESS",
+    ))
+    db.commit()

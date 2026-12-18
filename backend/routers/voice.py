@@ -109,8 +109,9 @@ async def _voice_session(websocket: WebSocket, db: Session):
 
     if hosted():
         await websocket.accept(subprotocol=protocol)
-        db.expunge_all()
-        db.rollback()
+    # The WebSocket outlives a request. Never hold a directory snapshot across turns.
+    db.expunge_all()
+    db.rollback()
     logger.info("VOICE_SESSION_STARTED")
     
     try:
@@ -145,8 +146,9 @@ async def _voice_session(websocket: WebSocket, db: Session):
             if isinstance(user_text, str) and 0 < len(user_text) <= 1000:
                 await websocket.send_json({"type": "THINKING"})
                 
-                response_text = await agent.process_user_input(user_text)
-                if hosted():
+                try:
+                    response_text = await agent.process_user_input(user_text)
+                finally:
                     db.rollback()
                 
                 await websocket.send_json({

@@ -5,7 +5,7 @@ import { useAuth } from "../hooks/useAuth";
 import DoctorSidebar from "../components/DoctorSidebar";
 
 function DoctorDashboard() {
-  const { token, user } = useAuth();
+  const { token } = useAuth();
   const navigate = useNavigate();
 
   const [stats, setStats] = useState({

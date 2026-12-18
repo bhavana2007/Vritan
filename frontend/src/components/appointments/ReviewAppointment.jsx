@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { appointmentsApi } from '../../api/appointments';
 import LocationActions from '../LocationActions';
 

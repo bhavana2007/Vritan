@@ -70,7 +70,12 @@ class Patient(Base):
     mandal = Column(String(100), nullable=True)
     city = Column(String(100), nullable=True)
     municipality = Column(String(100), nullable=True)
+    ward = Column(String(100), nullable=True)
     urban_rural = Column(String(20), nullable=True)
+    geo_location_id = Column(Integer, ForeignKey("geo_locations.id", ondelete="SET NULL"), nullable=True)
+    address_verified = Column(Boolean, default=False, nullable=False)
+    address_verification_status = Column(String(32), default="UNVERIFIED", nullable=False)
+    address_updated_at = Column(DateTime, nullable=True)
     emergency_contact_name = Column(String(100), nullable=True)
     emergency_contact_phone = Column(String(50), nullable=True)
     emergency_contact_relationship = Column(String(50), nullable=True)
@@ -520,3 +525,5 @@ from org_models import *
 from notification_models import *
 
 from medicine_models import *
+
+from surveillance_models import *

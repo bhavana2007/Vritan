@@ -1,8 +1,8 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import { prescriptionsApi } from '../api/prescriptions';
 import { useAuth } from '../hooks/useAuth';
 
-const PrescriptionContext = createContext(null);
+import { PrescriptionContext } from './prescriptions';
 
 export function PrescriptionProvider({ children }) {
   const { token } = useAuth();
@@ -41,9 +41,3 @@ export function PrescriptionProvider({ children }) {
     </PrescriptionContext.Provider>
   );
 }
-
-export const usePrescriptions = () => {
-  const context = useContext(PrescriptionContext);
-  if (!context) throw new Error("usePrescriptions must be used within PrescriptionProvider");
-  return context;
-};

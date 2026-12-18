@@ -1,9 +1,10 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "../hooks/useAuth";
 import ProfileImageUpload from "../components/ProfileImageUpload";
 import LoadingSkeleton from "../components/LoadingSkeleton";
-import { usePatientProfile } from "../context/PatientProfileContext";
+import { usePatientProfile } from "../context/patientProfile";
 import { patientApi } from "../api/patient";
+import { apiClient } from "../api/client";
 
 function PatientProfile() {
   const { user, login } = useAuth();
@@ -13,9 +14,20 @@ function PatientProfile() {
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState("");
   const [error, setError] = useState("");
+  const [geoOptions, setGeoOptions] = useState({ countries: ["India"], states: [], districts: [], mandals: [], localities: [] });
 
   const [formData, setFormData] = useState({
     address: "",
+    country: "India",
+    state: "",
+    district: "",
+    mandal: "",
+    city: "",
+    municipality: "",
+    ward: "",
+    pin_code: "",
+    urban_rural: "",
+    geo_location_id: "",
     emergency_contact: "",
     aadhaar_number: "",
     insurance_provider: "",
@@ -26,6 +38,16 @@ function PatientProfile() {
     if (profile) {
       setFormData({
         address: profile.address || "",
+        country: profile.country || "India",
+        state: profile.state || "",
+        district: profile.district || "",
+        mandal: profile.mandal || "",
+        city: profile.city || "",
+        municipality: profile.municipality || "",
+        ward: profile.ward || "",
+        pin_code: profile.pin_code || "",
+        urban_rural: profile.urban_rural || "",
+        geo_location_id: profile.geo_location_id ? String(profile.geo_location_id) : "",
         emergency_contact: profile.emergency_contact || "",
         aadhaar_number: profile.aadhaar_number || "",
         insurance_provider: profile.insurance_provider || "",
@@ -33,6 +55,28 @@ function PatientProfile() {
       });
     }
   }, [profile]);
+
+  const loadGeoHierarchy = useCallback(async (country, state, district, mandal) => {
+    try {
+      const params = new URLSearchParams();
+      if (country) params.set("country", country);
+      if (state) params.set("state", state);
+      if (district) params.set("district", district);
+      if (mandal) params.set("mandal", mandal);
+      const res = await apiClient.get(`/api/v1/locations/geo-hierarchy?${params.toString()}`);
+      if (res?.data) {
+        setGeoOptions(res.data);
+      }
+    } catch {
+      // Non-blocking fallback to free-text fields
+    }
+  }, []);
+
+  useEffect(() => {
+    if (isEditing) {
+      loadGeoHierarchy(formData.country, formData.state, formData.district, formData.mandal);
+    }
+  }, [isEditing, formData.country, formData.state, formData.district, formData.mandal, loadGeoHierarchy]);
 
   const handleImageUploaded = (imageUrl) => {
     const updatedUser = { ...user, profile_image_url: imageUrl };
@@ -160,15 +204,152 @@ function PatientProfile() {
                       />
                     </div>
                     <div className="md:col-span-2">
-                      <label className="block text-sm font-semibold text-slate-700 mb-2">Address</label>
+                      <label className="block text-sm font-semibold text-slate-700 mb-2">Address Line (Private — never shown on public health dashboards)</label>
                       <textarea
                         value={formData.address}
                         onChange={(e) => setFormData({...formData, address: e.target.value})}
                         disabled={saving}
                         className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition"
-                        rows="3"
-                        placeholder="Enter full residential address"
+                        rows="2"
+                        placeholder="House/flat number, street, landmark"
                       />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-2">Country</label>
+                      <select
+                        value={formData.country}
+                        onChange={(e) => setFormData({...formData, country: e.target.value, state: "", district: "", mandal: "", geo_location_id: ""})}
+                        disabled={saving}
+                        className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none bg-white"
+                      >
+                        {(geoOptions.countries?.length ? geoOptions.countries : ["India"]).map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-2">State / Union Territory</label>
+                      <input
+                        list="geo-state-options"
+                        value={formData.state}
+                        onChange={(e) => setFormData({...formData, state: e.target.value, district: "", mandal: "", geo_location_id: ""})}
+                        disabled={saving}
+                        className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition"
+                        placeholder="Select or type State / UT"
+                      />
+                      <datalist id="geo-state-options">
+                        {(geoOptions.states || []).map((s) => <option key={s} value={s} />)}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-2">District</label>
+                      <input
+                        list="geo-district-options"
+                        value={formData.district}
+                        onChange={(e) => setFormData({...formData, district: e.target.value, mandal: "", geo_location_id: ""})}
+                        disabled={saving}
+                        className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition"
+                        placeholder="Select or type District"
+                      />
+                      <datalist id="geo-district-options">
+                        {(geoOptions.districts || []).map((d) => <option key={d} value={d} />)}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-2">Mandal / Taluk / Subdistrict</label>
+                      <input
+                        list="geo-mandal-options"
+                        value={formData.mandal}
+                        onChange={(e) => setFormData({...formData, mandal: e.target.value, geo_location_id: ""})}
+                        disabled={saving}
+                        className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition"
+                        placeholder="Select or type Mandal / Subdistrict"
+                      />
+                      <datalist id="geo-mandal-options">
+                        {(geoOptions.mandals || []).map((m) => <option key={m} value={m} />)}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-2">Standardized Locality / Village / City</label>
+                      <select
+                        value={formData.geo_location_id}
+                        onChange={(e) => {
+                          const selected = (geoOptions.localities || []).find((loc) => String(loc.id) === e.target.value);
+                          setFormData({
+                            ...formData,
+                            geo_location_id: e.target.value,
+                            city: selected?.locality || formData.city,
+                            municipality: selected?.municipality || formData.municipality,
+                            pin_code: selected?.pin_code || formData.pin_code,
+                            urban_rural: selected?.urban_rural || formData.urban_rural,
+                          });
+                        }}
+                        disabled={saving}
+                        className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none bg-white"
+                      >
+                        <option value="">Choose standardized locality (if listed)</option>
+                        {(geoOptions.localities || []).map((loc) => (
+                          <option key={loc.id} value={String(loc.id)}>
+                            {loc.locality} ({loc.mandal}, {loc.pin_code || "PIN N/A"})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-2">Village / Town / City</label>
+                      <input
+                        type="text"
+                        value={formData.city}
+                        onChange={(e) => setFormData({...formData, city: e.target.value})}
+                        disabled={saving}
+                        className="w-full px-4 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition"
+                        placeholder="Village, town, or city"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-2">Municipality / Ward</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={formData.municipality}
+                          onChange={(e) => setFormData({...formData, municipality: e.target.value})}
+                          disabled={saving}
+                          className="w-full px-3 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition text-sm"
+                          placeholder="Municipality"
+                        />
+                        <input
+                          type="text"
+                          value={formData.ward}
+                          onChange={(e) => setFormData({...formData, ward: e.target.value})}
+                          disabled={saving}
+                          className="w-full px-3 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition text-sm"
+                          placeholder="Ward No."
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-semibold text-slate-700 mb-2">PIN Code &amp; Area Type</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <input
+                          type="text"
+                          value={formData.pin_code}
+                          onChange={(e) => setFormData({...formData, pin_code: e.target.value})}
+                          disabled={saving}
+                          className="w-full px-3 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition text-sm"
+                          placeholder="6-digit PIN"
+                        />
+                        <select
+                          value={formData.urban_rural}
+                          onChange={(e) => setFormData({...formData, urban_rural: e.target.value})}
+                          disabled={saving}
+                          className="w-full px-3 py-3 border border-slate-300 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none bg-white text-sm"
+                        >
+                          <option value="">Area type</option>
+                          <option value="urban">Urban</option>
+                          <option value="semi-urban">Semi-Urban</option>
+                          <option value="rural">Rural</option>
+                        </select>
+                      </div>
                     </div>
                     <div>
                       <label className="block text-sm font-semibold text-slate-700 mb-2">Insurance Provider</label>
@@ -222,6 +403,16 @@ function PatientProfile() {
                       <div>
                         <p className="text-xs font-bold text-slate-500 uppercase mb-1">Address</p>
                         <p className="font-medium text-slate-900">{profile?.address || 'Not provided'}</p>
+                        {(profile?.state || profile?.district || profile?.mandal || profile?.pin_code) && (
+                          <p className="text-xs text-slate-600 mt-1">
+                            {[profile?.ward, profile?.city, profile?.municipality, profile?.mandal, profile?.district, profile?.state, profile?.country, profile?.pin_code].filter(Boolean).join(", ")}
+                          </p>
+                        )}
+                        {profile?.address_verification_status && (
+                          <span className="inline-block mt-1 px-2 py-0.5 text-[11px] font-semibold rounded bg-slate-100 text-slate-700">
+                            Geo Status: {profile.address_verification_status}
+                          </span>
+                        )}
                       </div>
                       <div>
                         <p className="text-xs font-bold text-slate-500 uppercase mb-1">Emergency Contact</p>

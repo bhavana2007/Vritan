@@ -1,4 +1,4 @@
-import { RecaptchaVerifier, signInWithPhoneNumber, signOut } from "firebase/auth";
+import { RecaptchaVerifier, signInWithPhoneNumber, signOut } from "@firebase/auth";
 import { apiClient } from "../api/client";
 import { patientFirebaseAuth } from "../firebase";
 

@@ -299,12 +299,24 @@ def _filter_by_time_of_day(slots: list[dict[str, Any]], preferred_time: str | No
     return exact or slots
 
 
-def _collect_eligible_doctors(db: Session) -> list[dict[str, Any]]:
+def normalized_doctor_name(value: str | None) -> str:
+    words = re.findall(r"[^\W_]+", (value or "").casefold())
+    if words and words[0] in {"dr", "doctor"}:
+        words = words[1:]
+    return " ".join(words)
+
+
+def _collect_eligible_doctors(db: Session, doctor_id: int | None = None) -> list[dict[str, Any]]:
     """Collect active, verified hospital-affiliated and independent/telemedicine doctors."""
-    doctors = db.query(Doctor).filter(
+    query = db.query(Doctor).join(User, User.id == Doctor.user_id).filter(
+        User.role == "doctor",
+        User.verification_status.in_(("APPROVED", "VERIFIED")),
         Doctor.is_verified.is_(True),
-        Doctor.verification_status == "APPROVED",
-    ).all()
+        Doctor.verification_status.in_(("APPROVED", "VERIFIED")),
+    )
+    if doctor_id is not None:
+        query = query.filter(Doctor.user_id == doctor_id)
+    doctors = query.populate_existing().all()
     if not doctors:
         return []
 
@@ -316,6 +328,7 @@ def _collect_eligible_doctors(db: Session) -> list[dict[str, Any]]:
     profile_map = {p.doctor_id: p for p in profiles}
 
     orgs = db.query(Organization).filter(
+        Organization.is_active.is_(True),
         Organization.is_deleted.is_(False),
         Organization.status == "ACTIVE",
         Organization.verification_status.in_(["VERIFIED", "APPROVED"]),
@@ -323,6 +336,7 @@ def _collect_eligible_doctors(db: Session) -> list[dict[str, Any]]:
     org_map = {o.id: o for o in orgs}
 
     branches = db.query(Branch).filter(
+        Branch.is_active.is_(True),
         Branch.is_deleted.is_(False),
         Branch.status == "ACTIVE",
         Branch.organization_id.in_(list(org_map.keys()) or [-1]),
@@ -360,7 +374,7 @@ def _collect_eligible_doctors(db: Session) -> list[dict[str, Any]]:
                 org = org_map.get(branch.organization_id) if branch else None
                 if not branch or not org:
                     continue
-                if aff.department_id and not dept:
+                if aff.department_id and (not dept or dept.branch_id != branch.id):
                     continue
                 from services.location_service import branch_location_payload
                 candidates.append({
@@ -432,7 +446,7 @@ def _get_open_slots_for_date(
     today_str = now_ist.date().isoformat()
     available = []
     for s in slots:
-        if not s.get("available"):
+        if not s.get("available") or s.get("branch_id") != branch_id:
             continue
         if date_str == today_str:
             parsed = slot_time(now_ist.date(), s["time"])
@@ -452,15 +466,18 @@ def discover_appointments(
     preferred_time: str | None = None,
     doctor_name: str | None = None,
     days_ahead: int = 10,
+    hospital_name: str | None = None,
 ) -> dict[str, Any]:
     """
     Discover doctors and available slots using the exact patient portal eligibility and slot logic.
     Distinguishes missing doctors in location, missing slots on a specific date, and empty schedules.
     """
-    spec = normalize_specialty(specialty)
+    spec = normalize_specialty(specialty) if specialty else {"label": None}
     parsed_date = parse_preferred_date(date) if date else None
     all_candidates = _collect_eligible_doctors(db)
 
+    if not all_candidates and doctor_name:
+        return {"success": False, "status": "NO_MATCHING_DOCTOR", "options": []}
     if not all_candidates:
         return {
             "success": False,
@@ -473,6 +490,27 @@ def discover_appointments(
             "nearby_locations": [],
         }
 
+    if doctor_name and doctor_name.strip():
+        name = normalized_doctor_name(doctor_name)
+        exact = [c for c in all_candidates if name and normalized_doctor_name(c["doctor_name"]) == name]
+        all_candidates = exact or [
+            c for c in all_candidates
+            if name and f" {name} " in f" {normalized_doctor_name(c['doctor_name'])} "
+        ]
+        if not all_candidates:
+            return {"success": False, "status": "NO_MATCHING_DOCTOR", "options": []}
+    if hospital_name and hospital_name.strip():
+        hospital = normalized_doctor_name(hospital_name)
+        all_candidates = [
+            c for c in all_candidates if c["branch_id"] is not None
+            and hospital and any(
+                f" {hospital} " in f" {normalized_doctor_name(place)} "
+                for place in (c["organization_name"], c["branch_name"])
+            )
+        ]
+        if not all_candidates:
+            return {"success": False, "status": "NO_MATCHING_HOSPITAL", "options": []}
+
     # Filter by specialty (against department_name, specialization, secondary_specialization)
     if specialty and _clean_text(specialty):
         spec_matches = [
@@ -483,12 +521,6 @@ def discover_appointments(
         ]
     else:
         spec_matches = list(all_candidates)
-
-    if doctor_name and _clean_text(doctor_name):
-        dn = _clean_text(doctor_name).replace("dr ", "").strip()
-        by_name = [c for c in spec_matches if dn in _clean_text(c["doctor_name"])]
-        if by_name:
-            spec_matches = by_name
 
     if not spec_matches:
         available_specs = sorted({
@@ -529,7 +561,7 @@ def discover_appointments(
         })
         nearby_preview = []
         today = get_current_ist_time().date()
-        for alt_doc in [c for c in spec_matches if c["city"]][:3]:
+        for alt_doc in [c for c in spec_matches if c["city"] and (not c["branch_id"] or c["department_id"])][:3]:
             for offset in range(0, min(days_ahead, 7)):
                 check_date = (today + timedelta(days=offset)).isoformat()
                 open_slots = _get_open_slots_for_date(db, patient, alt_doc["doctor_id"], check_date, alt_doc["branch_id"])
@@ -565,7 +597,10 @@ def discover_appointments(
     ]
 
     options: list[dict[str, Any]] = []
-    for doc_info in local_matches:
+    # Hospital booking requires an assigned department. Keep unassigned
+    # doctors in the directory without offering slots the portal would reject.
+    bookable = [d for d in local_matches if d["branch_id"] is None or d["department_id"] is not None]
+    for doc_info in bookable:
         for check_date in dates_to_check:
             open_slots = _get_open_slots_for_date(db, patient, doc_info["doctor_id"], check_date, doc_info["branch_id"])
             if not open_slots:
@@ -600,12 +635,24 @@ def discover_appointments(
             if not parsed_date:
                 break
 
+    # A verified directory listing is independent of whether a time can be offered.
+    scheduled = {(opt["doctor_id"], opt["branch_id"]) for opt in options}
+    without_slots = [
+        {
+            "doctor": d["doctor_name"], "doctor_id": d["doctor_id"],
+            "organization": d["organization_name"], "branch": d["branch_name"], "branch_id": d["branch_id"],
+            "specialization": d["specialization"], "department": d["department_name"],
+            "city": d["city"], "consultation_fee": d["consultation_fee"],
+        }
+        for d in local_matches if (d["doctor_id"], d["branch_id"]) not in scheduled
+    ]
     if options:
         options.sort(key=lambda opt: (opt["date"], _slot_sort_key(opt["time"]), opt["doctor_id"]))
         best = options[0]
         return {
             "success": True,
             "status": "AVAILABLE",
+            "doctors_without_slots": without_slots,
             "requested": {"specialty": spec["label"], "city": city, "date": parsed_date},
             "doctor": best["doctor"],
             "doctor_id": best["doctor_id"],
@@ -635,7 +682,7 @@ def discover_appointments(
             check_date = (today + timedelta(days=offset)).isoformat()
             if check_date == parsed_date:
                 continue
-            for doc_info in local_matches:
+            for doc_info in bookable:
                 open_slots = _get_open_slots_for_date(db, patient, doc_info["doctor_id"], check_date, doc_info["branch_id"])
                 if open_slots:
                     alt_dates.append({
@@ -655,15 +702,7 @@ def discover_appointments(
             "status": "NO_SLOTS_ON_DATE" if alt_dates else "NO_SLOTS_CONFIGURED",
             "reason": "NO_SLOTS_ON_DATE" if alt_dates else "NO_SLOTS_CONFIGURED",
             "requested": {"specialty": spec["label"], "city": city, "date": parsed_date},
-            "doctors": [
-                {
-                    "doctor": d["doctor_name"],
-                    "organization": d["organization_name"],
-                    "city": d["city"],
-                    "consultation_fee": d["consultation_fee"],
-                }
-                for d in local_matches
-            ],
+            "doctors": without_slots,
             "alternative_dates": alt_dates,
             "options": [],
             "nearby_locations": [],
@@ -674,15 +713,7 @@ def discover_appointments(
         "status": "NO_SLOTS_CONFIGURED",
         "reason": "NO_SLOTS_CONFIGURED",
         "requested": {"specialty": spec["label"], "city": city, "date": None},
-        "doctors": [
-            {
-                "doctor": d["doctor_name"],
-                "organization": d["organization_name"],
-                "city": d["city"],
-                "consultation_fee": d["consultation_fee"],
-            }
-            for d in local_matches
-        ],
+        "doctors": without_slots,
         "alternative_dates": [],
         "options": [],
         "nearby_locations": [],

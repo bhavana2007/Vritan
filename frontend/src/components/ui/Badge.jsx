@@ -1,5 +1,3 @@
-import React from "react";
-
 export function Badge({
   children,
   variant = "slate", // emerald, blue, indigo, purple, amber, teal, slate, red

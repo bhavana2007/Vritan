@@ -65,7 +65,7 @@ from pharmacy_models import (
     PharmacyPrescriptionOrder,
 )
 from security import hash_password
-from services.email_service import add_allowed_recipient
+from settings import app_environment
 from services.provider_budget import ensure_provider_tables
 
 
@@ -336,6 +336,8 @@ def seed_nationwide_ecosystem(db: Session, *, demo_password: Optional[str] = Non
     patients, appointments, prescriptions, medical records, consent requests,
     and government analytics data. Never removes or modifies existing accounts.
     """
+    if app_environment() not in {"test", "staging"}:
+        raise RuntimeError("Synthetic fixtures require staging or test mode.")
     ensure_provider_tables(db.connection())
 
     # Provision optional Phase 5 & pharmacy fulfillment tables safely in isolated local SQLite staging
@@ -357,20 +359,7 @@ def seed_nationwide_ecosystem(db: Session, *, demo_password: Optional[str] = Non
     has_diag_assign = inspector.has_table(DiagnosticAssignment.__tablename__)
     has_diag_versions = inspector.has_table(DiagnosticResultVersion.__tablename__)
 
-    # Preserve owner's existing pending registration email in the staging authorized test recipient allowlist
-    try:
-        owner_pending = db.query(User).filter(
-            User.verification_status == VerificationState.PENDING_EMAIL_VERIFICATION.value,
-            User.email.isnot(None),
-        ).all()
-        for pu in owner_pending:
-            em = (pu.email or "").strip().lower()
-            if em and not em.endswith(".invalid") and "@demo.vritan.internal" not in em:
-                add_allowed_recipient(em, label=f"Existing pending {pu.role}", added_by="staging_seed")
-    except Exception:
-        pass
-
-    raw_pw = demo_password or os.getenv("VRITAN_SYNTHETIC_DEMO_PASSWORD") or f"VritanDemo!{secrets.token_hex(4)}"
+    raw_pw = demo_password or os.getenv("VRITAN_SYNTHETIC_DEMO_PASSWORD") or secrets.token_urlsafe(32)
     pw_hash = hash_password(raw_pw)
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     today = date.today()

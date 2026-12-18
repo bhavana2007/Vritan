@@ -1,5 +1,3 @@
-import React from "react";
-
 export function SearchBar({ value, onChange, placeholder = "Search index records..." }) {
   return (
     <div className="relative w-full max-w-sm">

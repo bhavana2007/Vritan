@@ -3,6 +3,66 @@ import { useAuth } from "../hooks/useAuth";
 import OrgAdminSidebar from '../components/OrgAdminSidebar';
 import { organizationApi } from '../api/organizationApi';
 
+function AssignDepartment({ doctor, departments, onSave, onClose }) {
+    const dialog = useRef(null);
+    const options = departments.filter(dept => dept.branch_id === doctor.branch_id);
+    const matches = options.filter(dept =>
+        dept.name.trim().toLowerCase() === doctor.specialization?.trim().toLowerCase()
+    );
+    const [departmentId, setDepartmentId] = useState(matches.length === 1 ? String(matches[0].id) : "");
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState("");
+
+    useEffect(() => {
+        const element = dialog.current;
+        element.showModal();
+        return () => element.close();
+    }, []);
+
+    async function submit(event) {
+        event.preventDefault();
+        if (!departmentId || saving) return;
+        setSaving(true);
+        setError("");
+        try {
+            await onSave(Number(departmentId));
+        } catch (err) {
+            setError(err.message || "Could not assign the department. Please try again.");
+            setSaving(false);
+        }
+    }
+
+    return (
+        <dialog ref={dialog} aria-labelledby="assign-title" className="m-auto w-[min(28rem,92vw)] rounded-xl bg-white p-6 text-slate-900 shadow-xl backdrop:bg-slate-900/50"
+            onCancel={event => { event.preventDefault(); if (!saving) onClose(); }}>
+            <h2 id="assign-title" className="text-lg font-bold">Assign department</h2>
+            <p className="mt-3 font-semibold">{doctor.name || doctor.email}</p>
+            <p className="text-sm text-slate-600">{doctor.branch_name}</p>
+            {doctor.specialization && <p className="mt-1 text-sm text-slate-600">Specialization: {doctor.specialization}</p>}
+            <form onSubmit={submit} className="mt-5">
+                {options.length ? (
+                    <label className="block text-sm font-semibold">Department
+                        <select required disabled={saving} value={departmentId} onChange={event => setDepartmentId(event.target.value)}
+                            className="mt-1 block w-full rounded-lg border border-slate-300 bg-white p-2 font-normal">
+                            <option value="">Select a department</option>
+                            {options.map(dept => <option key={dept.id} value={dept.id}>{dept.name}</option>)}
+                        </select>
+                    </label>
+                ) : (
+                    <p className="text-sm">This branch has no active departments. <a className="text-blue-700 underline" href="/org-admin/departments">Manage departments</a></p>
+                )}
+                {error && <p role="alert" className="mt-3 text-sm text-rose-700">{error}</p>}
+                <footer className="mt-6 flex justify-end gap-3 text-sm font-semibold">
+                    <button type="button" disabled={saving} onClick={onClose} className="rounded-lg border border-slate-300 px-4 py-2">Cancel</button>
+                    <button disabled={saving || !departmentId} className="rounded-lg bg-blue-600 px-4 py-2 text-white hover:bg-blue-700 disabled:opacity-50">
+                        {saving ? "Saving…" : "Save assignment"}
+                    </button>
+                </footer>
+            </form>
+        </dialog>
+    );
+}
+
 const HospitalDoctors = () => {
     const { user } = useAuth();
     const [doctors, setDoctors] = useState([]);
@@ -12,6 +72,7 @@ const HospitalDoctors = () => {
     const [departments, setDepartments] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
+    const [assigningDoctor, setAssigningDoctor] = useState(null);
 
     // Invite Modal
     const [showInviteModal, setShowInviteModal] = useState(false);
@@ -57,20 +118,16 @@ const HospitalDoctors = () => {
                 setInvitations(pendingInvites);
             }
             if (branchRes.success !== false) {
-                const activeBranches = (branchRes.data || []).filter(b => b.status === "ACTIVE");
+                const activeBranches = (branchRes.data || []).filter(b => b.status === "ACTIVE" && b.is_active !== false);
                 setBranches(activeBranches);
                 if (activeBranches.length > 0) {
                     setInviteBranchId(activeBranches[0].id.toString());
-                    setTransferBranchId(activeBranches[0].id.toString());
+                    setInviteDeptId("");
                 }
             }
             if (deptRes.success !== false) {
                 const activeDepts = (deptRes.data || []).filter(d => d.is_active);
                 setDepartments(activeDepts);
-                if (activeDepts.length > 0) {
-                    setInviteDeptId(activeDepts[0].id.toString());
-                    setTransferDeptId(activeDepts[0].id.toString());
-                }
             }
         } catch (err) {
             setError(err.message || "Unable to load doctor affiliations. Please try again.");
@@ -161,7 +218,7 @@ const HospitalDoctors = () => {
                 setShowTransferModal(false);
                 setSelectedDoctor(null);
                 fetchData();
-                alert("Transfer request initiated. An email has been sent to the doctor for confirmation.");
+                alert(res.message || "Transfer requested. The doctor must confirm the change.");
             }
 
         } catch (err) {
@@ -291,7 +348,7 @@ const HospitalDoctors = () => {
                                                 </tr>
                                             ) : (
                                                 doctors.map((d) => (
-                                                    <tr key={d.id} className="h-14 hover:bg-slate-50 transition-colors">
+                                                    <tr key={`${d.id}-${d.branch_id}`} className="h-14 hover:bg-slate-50 transition-colors">
                                                         <td className="px-6 py-2">
                                                             <div className="font-semibold text-slate-900">{d.name || d.email}</div>
                                                             {d.email && d.name && (
@@ -307,7 +364,14 @@ const HospitalDoctors = () => {
                                                             </span>
                                                         </td>
                                                         <td className="px-6 py-2 text-slate-700">{d.branch_name || "—"}</td>
-                                                        <td className="px-6 py-2 text-slate-700">{d.department_name || "—"}</td>
+                                                        <td className="px-6 py-2 text-slate-700">
+                                                            {d.department_id != null ? (d.department_name || "Department unavailable") : (
+                                                                <button type="button" className="font-semibold text-blue-700 hover:underline"
+                                                                    onClick={() => setAssigningDoctor(d)}>
+                                                                    Assign department
+                                                                </button>
+                                                            )}
+                                                        </td>
                                                         <td className="px-6 py-2">
                                                             <span className="px-2 py-0.5 bg-green-50 text-green-700 border border-green-200 rounded-full text-xs font-medium flex w-max items-center gap-1.5">
                                                                 <div className="w-1.5 h-1.5 rounded-full bg-green-500"></div>
@@ -316,7 +380,8 @@ const HospitalDoctors = () => {
                                                         </td>
                                                         <td className="px-6 py-2 text-right relative">
                                                             <button
-                                                                onClick={() => setActiveDropdown(activeDropdown === d.id ? null : d.id)}
+                                                                aria-label={`Actions for ${d.name || d.email} at ${d.branch_name}`}
+                                                                onClick={() => setActiveDropdown(activeDropdown === d ? null : d)}
                                                                 className="text-slate-400 hover:text-slate-700 p-1.5 rounded-full hover:bg-slate-100 transition"
                                                             >
                                                                 <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
@@ -324,11 +389,13 @@ const HospitalDoctors = () => {
                                                                 </svg>
                                                             </button>
                                                             
-                                                            {activeDropdown === d.id && (
+                                                            {activeDropdown === d && (
                                                                 <div ref={dropdownRef} className="absolute right-6 mt-1 w-48 bg-white border border-slate-200 rounded-md shadow-lg z-20 py-1 text-left">
                                                                     <button
                                                                         onClick={() => {
                                                                             setSelectedDoctor(d);
+                                                                            setTransferBranchId(String(d.branch_id));
+                                                                            setTransferDeptId(String(d.department_id ?? ""));
                                                                             setShowTransferModal(true);
                                                                             setActiveDropdown(null);
                                                                         }}
@@ -462,6 +529,20 @@ const HospitalDoctors = () => {
                 </main>
             </div>
 
+            {assigningDoctor && (
+                <AssignDepartment doctor={assigningDoctor} departments={departments}
+                    onClose={() => setAssigningDoctor(null)}
+                    onSave={async departmentId => {
+                        const result = await organizationApi.assignDoctorDepartment(
+                            orgVritanId, assigningDoctor.id, assigningDoctor.branch_id, departmentId
+                        );
+                        if (result.success === false) throw new Error(result.message);
+                        setAssigningDoctor(null);
+                        await fetchData();
+                    }}
+                />
+            )}
+
             {/* Invite Modal */}
             {showInviteModal && (
                 <div className="fixed inset-0 bg-slate-900/50 z-50 flex items-center justify-center p-4">
@@ -499,7 +580,7 @@ const HospitalDoctors = () => {
                                 <label className={labelCls}>Assign Branch *</label>
                                 <select
                                     value={inviteBranchId}
-                                    onChange={(e) => setInviteBranchId(e.target.value)}
+                                    onChange={(e) => { setInviteBranchId(e.target.value); setInviteDeptId(""); }}
                                     className={inputCls}
                                 >
                                     {branches.map(b => (
@@ -562,7 +643,7 @@ const HospitalDoctors = () => {
                                 <label className={labelCls}>New Branch Location *</label>
                                 <select
                                     value={transferBranchId}
-                                    onChange={(e) => setTransferBranchId(e.target.value)}
+                                    onChange={(e) => { setTransferBranchId(e.target.value); setTransferDeptId(""); }}
                                     className={inputCls}
                                 >
                                     {branches.map(b => (

@@ -201,6 +201,24 @@ def finalize(uid: str, version: int, request: FinalizeRequest,
     _notify_patient(db, entry, "Corrected diagnostic results ready" if version > 1 else "Structured diagnostic results ready")
     result = _data(draft)
     db.commit()
+    try:
+        if entry.order.appointment_id:
+            from appointment_models import Appointment
+            from services.surveillance_pipeline import upsert_consultation_report
+            from surveillance_models import ConsultationReport
+            apt = db.get(Appointment, entry.order.appointment_id)
+            if apt:
+                existing_rep = db.query(ConsultationReport).filter_by(appointment_id=apt.id).first()
+                if apt.status == "Completed" or (existing_rep and existing_rep.is_finalized):
+                    upsert_consultation_report(
+                        db, apt, entry.doctor_id,
+                        finalize=True,
+                        change_reason=f"lab_result_v{version}",
+                        process_immediately=False,
+                    )
+                    db.commit()
+    except Exception:
+        db.rollback()
     return result
 
 

@@ -1,4 +1,4 @@
-import { initializeApp } from "firebase/app";
+import { initializeApp } from "@firebase/app";
 import {
   browserPopupRedirectResolver,
   GoogleAuthProvider,
@@ -6,7 +6,7 @@ import {
   initializeAuth,
   signInWithPopup,
   signOut,
-} from "firebase/auth";
+} from "@firebase/auth";
 
 const config = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY,

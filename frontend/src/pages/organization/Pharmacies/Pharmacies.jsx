@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../../../hooks/useAuth';
 import api from '../../../services/api';
 import { Phone, Mail, Building2 } from 'lucide-react';
@@ -9,7 +9,6 @@ const OrgAdminPharmacies = () => {
     const [pharmacies, setPharmacies] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
-    const [total, setTotal] = useState(0);
 
     useEffect(() => {
         const fetchPharmacies = async () => {
@@ -19,7 +18,6 @@ const OrgAdminPharmacies = () => {
                 if (!user?.organization_id) return;
                 const response = await api.get(`/organizations/${user.organization_id}/pharmacies`);
                 setPharmacies(response.data.data.pharmacies || []);
-                setTotal(response.data.data.total || 0);
             } catch (err) {
                 console.error("Failed to fetch pharmacies", err);
                 setError('Unable to load pharmacy data. Please try again.');
