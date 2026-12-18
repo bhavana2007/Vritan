@@ -1,5 +1,4 @@
 import { useEffect, useState, useRef } from "react";
-import { useNavigate } from "react-router-dom";
 
 import { API_BASE } from "../api";
 import { useAuth } from "../hooks/useAuth";
@@ -7,7 +6,6 @@ import DoctorSidebar from "../components/DoctorSidebar";
 
 function DoctorAnalytics() {
   const { token } = useAuth();
-  const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [timeRange, setTimeRange] = useState("week");

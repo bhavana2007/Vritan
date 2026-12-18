@@ -195,6 +195,9 @@ def test_all_stakeholder_events_patient_isolation_and_smtp_failure_preserves_dec
         db.get(User, officer_id).verification_status = "PENDING_ADMIN_APPROVAL"
         gov = db.scalar(select(GovernmentAuthority).where(GovernmentAuthority.user_id == officer_id))
         gov.verification_status = "PENDING_ADMIN_APPROVAL"
+        gov.gov_employee_id = "SYN-NOTICE-OFFICER"
+        gov.gov_id_card_url = "/uploads/verification_documents/synthetic-notice-id.pdf"
+        gov.gov_authorization_letter_url = "/uploads/verification_documents/synthetic-notice-authorization.pdf"
         admin_token = create_access_token(user_id=admin.id, role="admin", email=admin.email, mobile=None, is_verified=True)
         hosp_token = create_access_token(user_id=hosp_user.id, role="hospital_admin", email=hosp_user.email,
                                          mobile=None, organization_id=org.id, is_verified=True)

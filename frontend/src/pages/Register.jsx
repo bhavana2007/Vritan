@@ -139,8 +139,13 @@ function Register() {
   const [agencyName, setAgencyName] = useState("");
   const [jurisdictionLevel, setJurisdictionLevel] = useState("National");
   const [jurisdictionRegion, setJurisdictionRegion] = useState("India");
+  const [govState, setGovState] = useState("");
+  const [govDistrict, setGovDistrict] = useState("");
   const [officerName, setOfficerName] = useState("");
   const [designation, setDesignation] = useState("");
+  const [govEmployeeId, setGovEmployeeId] = useState("");
+  const [govIdFile, setGovIdFile] = useState(null);
+  const [govAuthFile, setGovAuthFile] = useState(null);
 
   // Laboratory Fields
   const [labName, setLabName] = useState("");
@@ -267,14 +272,25 @@ function Register() {
         res = await apiClient.post("/register-gov-authority", {
           agency_name: agencyName,
           jurisdiction_level: jurisdictionLevel,
-          jurisdiction_region: jurisdictionRegion,
+          jurisdiction_region: jurisdictionRegion || govState || "India",
+          state: jurisdictionLevel !== "National" ? govState : undefined,
+          district: jurisdictionLevel === "District" ? govDistrict : undefined,
           official_email: regEmail,
           official_phone: phone,
           authorized_officer_name: officerName,
           designation,
+          gov_employee_id: govEmployeeId,
           password,
         });
-        setVritanIdGenerated(res?.vritan_id || "");
+        const newVritanId = res?.vritan_id || "";
+        if (newVritanId && govIdFile && govAuthFile) {
+          const evForm = new FormData();
+          evForm.append("evidence_upload_token", res.evidence_upload_token);
+          evForm.append("gov_id_card", govIdFile);
+          evForm.append("authorization_letter", govAuthFile);
+          await apiClient.post("/register-gov-authority/evidence", evForm);
+        }
+        setVritanIdGenerated(newVritanId);
       } else if (role === "laboratory" || role === "lab") {
         const formData = new FormData();
         formData.append("lab_name", labName);
@@ -422,14 +438,19 @@ function Register() {
               {/* Government */}
               {role === "government" && (
                 <div className="space-y-3 p-4 bg-slate-50 rounded-xl border border-slate-200">
-                  <h3 className="text-sm font-bold text-slate-900">Government Authority Onboarding</h3>
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-slate-900">Government Authority Onboarding</h3>
+                    <span className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                      Super Admin approval required after email check
+                    </span>
+                  </div>
                   <div>
                     <label className={labelCls} htmlFor="stakeholder-agencyName">Agency Name <span className="text-red-500">*</span></label>
                     <input id="stakeholder-agencyName" name="agencyName" autoComplete="organization" type="text" required value={agencyName} onChange={(e) => setAgencyName(e.target.value)} className={inputCls} />
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
-                      <label className={labelCls} htmlFor="stakeholder-jurisdictionLevel">Jurisdiction Level</label>
+                      <label className={labelCls} htmlFor="stakeholder-jurisdictionLevel">Jurisdiction Level <span className="text-red-500">*</span></label>
                       <select id="stakeholder-jurisdictionLevel" name="jurisdictionLevel" value={jurisdictionLevel} onChange={(e) => setJurisdictionLevel(e.target.value)} className={inputCls}>
                         <option value="National">National Level</option>
                         <option value="State">State Level</option>
@@ -437,18 +458,46 @@ function Register() {
                       </select>
                     </div>
                     <div>
-                      <label className={labelCls} htmlFor="stakeholder-jurisdictionRegion">Region</label>
-                      <input id="stakeholder-jurisdictionRegion" name="jurisdictionRegion" type="text" placeholder="e.g. Maharashtra" value={jurisdictionRegion} onChange={(e) => setJurisdictionRegion(e.target.value)} className={inputCls} />
+                      <label className={labelCls} htmlFor="stakeholder-jurisdictionRegion">Jurisdiction Region <span className="text-red-500">*</span></label>
+                      <input id="stakeholder-jurisdictionRegion" name="jurisdictionRegion" type="text" required placeholder="e.g. Telangana / India" value={jurisdictionRegion} onChange={(e) => setJurisdictionRegion(e.target.value)} className={inputCls} />
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+                  {jurisdictionLevel !== "National" && (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className={labelCls} htmlFor="stakeholder-govState">Assigned State <span className="text-red-500">*</span></label>
+                        <input id="stakeholder-govState" name="govState" type="text" required value={govState} onChange={(e) => setGovState(e.target.value)} placeholder="e.g. Telangana" className={inputCls} />
+                      </div>
+                      {jurisdictionLevel === "District" && (
+                        <div>
+                          <label className={labelCls} htmlFor="stakeholder-govDistrict">Assigned District <span className="text-red-500">*</span></label>
+                          <input id="stakeholder-govDistrict" name="govDistrict" type="text" required value={govDistrict} onChange={(e) => setGovDistrict(e.target.value)} placeholder="e.g. Hyderabad" className={inputCls} />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-3 gap-3">
                     <div>
-                      <label className={labelCls} htmlFor="stakeholder-officerName">Authorized Officer Name</label>
-                      <input id="stakeholder-officerName" name="officerName" autoComplete="name" type="text" value={officerName} onChange={(e) => setOfficerName(e.target.value)} className={inputCls} />
+                      <label className={labelCls} htmlFor="stakeholder-officerName">Authorized Officer <span className="text-red-500">*</span></label>
+                      <input id="stakeholder-officerName" name="officerName" autoComplete="name" type="text" required value={officerName} onChange={(e) => setOfficerName(e.target.value)} className={inputCls} />
                     </div>
                     <div>
-                      <label className={labelCls} htmlFor="stakeholder-designation">Designation</label>
-                      <input id="stakeholder-designation" name="designation" autoComplete="organization-title" type="text" value={designation} onChange={(e) => setDesignation(e.target.value)} className={inputCls} />
+                      <label className={labelCls} htmlFor="stakeholder-designation">Designation <span className="text-red-500">*</span></label>
+                      <input id="stakeholder-designation" name="designation" autoComplete="organization-title" type="text" required value={designation} onChange={(e) => setDesignation(e.target.value)} className={inputCls} />
+                    </div>
+                    <div>
+                      <label className={labelCls} htmlFor="stakeholder-govEmployeeId">Official Service ID <span className="text-red-500">*</span></label>
+                      <input id="stakeholder-govEmployeeId" name="govEmployeeId" type="text" required placeholder="e.g. IAS/IDSP-401" value={govEmployeeId} onChange={(e) => setGovEmployeeId(e.target.value)} className={inputCls} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className={labelCls}>Official ID Card (PDF / Image) <span className="text-red-500">*</span></label>
+                      <input type="file" required onChange={(e) => setGovIdFile(e.target.files?.[0] || null)} className="w-full text-xs font-semibold text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 file:text-blue-700" />
+                    </div>
+                    <div>
+                      <label className={labelCls}>Authorization Letter (PDF / Image) <span className="text-red-500">*</span></label>
+                      <input type="file" required onChange={(e) => setGovAuthFile(e.target.files?.[0] || null)} className="w-full text-xs font-semibold text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:bg-blue-50 file:text-blue-700" />
                     </div>
                   </div>
                   <div>

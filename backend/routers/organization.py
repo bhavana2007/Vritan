@@ -47,7 +47,7 @@ def resolve_org(org_id: str, db: Session) -> Organization:
         )
     return org
 
-def verify_admin_access(org: Organization, user: User, db: Session):
+def verify_admin_access(org: Organization, user: User, db: Session, *, branch_id: int | None = None):
     """
     Verifies that the user has administrator access to the organization.
     """
@@ -56,16 +56,26 @@ def verify_admin_access(org: Organization, user: User, db: Session):
         return True
     if user.role != "hospital_admin":
         raise HTTPException(403, "Open the hospital administrator workspace")
+    if (
+        (user.verification_status or "").upper() not in ("APPROVED", "VERIFIED")
+        or org.is_deleted
+        or not org.is_active
+        or (org.verification_status or "").upper() not in ("APPROVED", "VERIFIED")
+    ):
+        raise HTTPException(status_code=403, detail="Organization or administrator account is not approved")
     
-    membership = db.query(OrganizationMembership).filter(
+    memberships = db.query(OrganizationMembership).filter(
         OrganizationMembership.organization_id == org.id,
         OrganizationMembership.user_id == user.id,
         OrganizationMembership.role == "admin",
         OrganizationMembership.status == "ACTIVE",
         OrganizationMembership.is_deleted.is_(False),
-    ).first()
-    
-    if not membership:
+    )
+    if branch_id is not None:
+        memberships = memberships.filter(or_(
+            OrganizationMembership.branch_id.is_(None), OrganizationMembership.branch_id == branch_id,
+        ))
+    if not memberships.first():
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Access denied: You are not an administrator of this organization."
@@ -77,6 +87,13 @@ def verify_member_access(org: Organization, user: User, db: Session, *, organiza
     """
     if user.role == "admin":
         return True
+    if (
+        (user.verification_status or "").upper() not in ("APPROVED", "VERIFIED")
+        or org.is_deleted
+        or not org.is_active
+        or (org.verification_status or "").upper() not in ("APPROVED", "VERIFIED")
+    ):
+        raise HTTPException(status_code=403, detail="Organization or member account is not approved")
     if user.role == "branch_admin":
         if organization_wide:
             raise HTTPException(403, "Organization-level access is required")
@@ -214,6 +231,10 @@ class MemberInvitePayload(BaseModel):
     department_id: Optional[int] = None
     employment_type: Optional[str] = "EMPLOYED" # EMPLOYED, VISITING, CONTRACT
     designation: Optional[str] = None
+
+class DoctorDepartmentPayload(BaseModel):
+    branch_id: int
+    department_id: int
 
 class DoctorTransferPayload(BaseModel):
     from_branch_id: Optional[int] = None
@@ -836,7 +857,9 @@ def invite_member(
         if not is_org_and_branch_active(org, branch):
             raise HTTPException(403, "An approved hospital and active branch are required")
         department = db.get(Department, payload.department_id) if payload.department_id else None
-        if payload.department_id and (not department or department.branch_id != branch.id or department.is_deleted):
+        if payload.department_id is not None and (
+            not department or department.branch_id != branch.id or department.is_deleted or not department.is_active
+        ):
             raise HTTPException(422, "The department must belong to this branch")
         invitation = create_doctor_invitation(db, org=org, branch=branch, department=department,
                                               email_or_id=payload.email_or_id, role_enum=role_enum, employment_type_enum=emp_type_enum,
@@ -1147,6 +1170,68 @@ def remove_doctor_affiliation(
         message="Doctor affiliation terminated successfully"
     )
 
+@router.put("/{org_id}/doctors/{doctor_id}/department", summary="Assign an initial department within a doctor's branch")
+def assign_doctor_department(
+    org_id: str,
+    doctor_id: int,
+    payload: DoctorDepartmentPayload,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    from services.doctor_affiliation_service import is_doctor_professionally_verified, is_org_and_branch_active
+
+    org = resolve_org(org_id, db)
+    verify_admin_access(org, current_user, db, branch_id=payload.branch_id)
+    branch = db.query(Branch).filter_by(id=payload.branch_id, organization_id=org.id).with_for_update().first()
+    if not is_org_and_branch_active(org, branch):
+        raise HTTPException(409, "Select an active hospital branch.")
+    department = db.query(Department).filter_by(
+        id=payload.department_id, branch_id=branch.id, is_active=True, is_deleted=False,
+    ).with_for_update().first()
+    if not department:
+        raise HTTPException(422, "Select an active department in the doctor's branch.")
+
+    assignments = db.query(OrganizationEmployeeAssignment).filter_by(
+        organization_id=org.id, branch_id=branch.id, user_id=doctor_id,
+        role=StaffRole.DOCTOR, status="ACTIVE", is_deleted=False,
+    ).with_for_update().limit(2).all()
+    affiliations = db.query(BranchDoctorAffiliation).filter_by(
+        branch_id=branch.id, doctor_id=doctor_id, status="ACTIVE", is_deleted=False,
+    ).with_for_update().limit(2).all()
+    if len(assignments) != 1 or len(affiliations) != 1:
+        raise HTTPException(409, "A single active doctor affiliation is required for this branch.")
+    doctor = db.query(Doctor).join(User, Doctor.user_id == User.id).filter(
+        User.id == doctor_id, User.role == "doctor", User.verification_status.in_(("APPROVED", "VERIFIED")),
+    ).first()
+    if not is_doctor_professionally_verified(doctor):
+        raise HTTPException(409, "The doctor must be verified before department assignment.")
+    assignment, affiliation = assignments[0], affiliations[0]
+    # Department changes still require the doctor's confirmation through the transfer workflow.
+    if any(row.department_id not in (None, department.id) for row in (assignment, affiliation)):
+        raise HTTPException(409, "A department is already assigned. Use Transfer Doctor to request a change.")
+    unassigned = [row for row in (assignment, affiliation) if row.department_id is None]
+    if unassigned:
+        for row in unassigned:
+            # Also guard against concurrent assignments on SQLite, which ignores FOR UPDATE.
+            changed = db.query(type(row)).filter_by(
+                id=row.id, department_id=None, status="ACTIVE", is_deleted=False,
+            ).update({"department_id": department.id, "updated_by": current_user.id}, synchronize_session="fetch")
+            if changed != 1:
+                db.rollback()
+                raise HTTPException(409, "The affiliation changed. Refresh the doctor list and try again.")
+        log_privacy_event(
+            db, actor_id=current_user.id, actor_role=current_user.role, organization_id=org.id,
+            resource="doctor_affiliation", resource_id=affiliation.id, action="doctor_department_assigned",
+            reason="initial_department", current=str(department.id), commit=False,
+        )
+    db.commit()
+    return success_response(
+        data={"doctor_id": doctor_id, "branch_id": branch.id, "department_id": department.id,
+              "department_name": department.name},
+        message="Department assigned successfully.",
+    )
+
+
 @router.put("/{org_id}/doctors/{doctor_id}/transfer", summary="Initiate Doctor Transfer Between Branches")
 def transfer_doctor(
     org_id: str,
@@ -1349,16 +1434,15 @@ def list_affiliated_doctors(
     doctors = db.query(Doctor).filter(Doctor.user_id.in_(doc_ids)).all() if doc_ids else []
     doc_map = {d.user_id: d for d in doctors}
     
+    department_names = {
+        (dept.branch_id, dept.id): dept.name for dept in db.query(Department).filter(
+            Department.branch_id.in_(branch_ids), Department.is_deleted.is_(False),
+        )
+    }
     result = []
     for aff in affiliations:
         doc_prof = doc_map.get(aff.user_id)
         if doc_prof:
-            # Resolve department
-            dept_name = "N/A"
-            if aff.department_id:
-                dept = db.query(Department).filter(Department.id == aff.department_id).first()
-                if dept:
-                    dept_name = dept.name
             result.append({
                 "id": doc_prof.user_id,
                 "name": doc_prof.full_name,
@@ -1369,7 +1453,7 @@ def list_affiliated_doctors(
                 "branch_id": aff.branch_id,
                 "branch_name": branch_map.get(aff.branch_id, "Unknown"),
                 "department_id": aff.department_id,
-                "department_name": dept_name,
+                "department_name": department_names.get((aff.branch_id, aff.department_id)),
                 "employment_type": aff.employment_type.value if hasattr(aff.employment_type, 'value') else str(aff.employment_type),
                 "status": aff.status
             })

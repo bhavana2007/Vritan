@@ -1,11 +1,11 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { patientApi } from '../api/patient';
 import { useAuth } from '../hooks/useAuth';
 
-const PatientProfileContext = createContext(null);
+import { PatientProfileContext } from './patientProfile';
 
 export function PatientProfileProvider({ children }) {
-  const { token, user } = useAuth();
+  const { token } = useAuth();
   const [profile, setProfile] = useState(null);
   const [dashboardSummary, setDashboardSummary] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -52,9 +52,3 @@ export function PatientProfileProvider({ children }) {
     </PatientProfileContext.Provider>
   );
 }
-
-export const usePatientProfile = () => {
-  const context = useContext(PatientProfileContext);
-  if (!context) throw new Error("usePatientProfile must be used within PatientProfileProvider");
-  return context;
-};

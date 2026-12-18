@@ -155,8 +155,26 @@ def test_booking_guard_premature_booking_fails(setup_database):
 
 # TEST 6: After confirmation, booking is performed for the authenticated patient only.
 def test_booking_is_performed_for_authenticated_patient(setup_database):
+    from models import Doctor, User
+    from org_models import Branch, BranchDoctorAffiliation, Department, Organization
+
     db, patient_a, _ = setup_database
     agent = VoiceAgentCore(db=db, patient=patient_a)
+    doctor = User(role="doctor", verification_status="APPROVED")
+    org = Organization(name="Synthetic Hospital", status="ACTIVE", verification_status="APPROVED")
+    db.add_all([doctor, org])
+    db.flush()
+    branch = Branch(organization_id=org.id, name="Test Branch", status="ACTIVE", is_active=True)
+    db.add(branch)
+    db.flush()
+    department = Department(branch_id=branch.id, name="Test Department", is_active=True)
+    db.add(department)
+    db.flush()
+    db.add(Doctor(user_id=doctor.id, full_name="Test Doctor", medical_license_number="TEST-VOICE-02",
+                  is_verified=True, verification_status="APPROVED"))
+    db.add(BranchDoctorAffiliation(doctor_id=doctor.id, branch_id=branch.id,
+                                   department_id=department.id, status="ACTIVE"))
+    db.commit()
     
     agent.state["appointment_state"] = "CONFIRMED"
     
@@ -165,10 +183,10 @@ def test_booking_is_performed_for_authenticated_patient(setup_database):
         mock_book.return_value = {"id": 100, "status": "CONFIRMED"}
         
         res = agent.tools_handler.book_appointment(
-            doctor_id=1,
-            department_id=1,
-            branch_id=1,
-            organization_id=1,
+            doctor_id=doctor.id,
+            department_id=department.id,
+            branch_id=branch.id,
+            organization_id=org.id,
             date="2026-08-11",
             time="10:00 AM",
             slot_id=1,
@@ -176,6 +194,7 @@ def test_booking_is_performed_for_authenticated_patient(setup_database):
         )
         
         # Verify the tool passed self.patient (patient A) to the router
+        assert json.loads(res)["status"] == "success"
         mock_book.assert_called_once()
         _, kwargs = mock_book.call_args
         assert kwargs["patient"].id == patient_a.id

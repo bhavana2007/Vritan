@@ -1,5 +1,3 @@
-import React from "react";
-
 export function DataTable({ headers, data, renderRow, emptyMessage = "No records found.", loading = false }) {
   if (loading) {
     return (

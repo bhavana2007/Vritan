@@ -1,8 +1,8 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import { appointmentsApi } from '../api/appointments';
 import { useAuth } from '../hooks/useAuth';
 
-const AppointmentContext = createContext(null);
+import { AppointmentContext } from './appointments';
 
 export function AppointmentProvider({ children }) {
   const { token } = useAuth();
@@ -41,9 +41,3 @@ export function AppointmentProvider({ children }) {
     </AppointmentContext.Provider>
   );
 }
-
-export const useAppointments = () => {
-  const context = useContext(AppointmentContext);
-  if (!context) throw new Error("useAppointments must be used within AppointmentProvider");
-  return context;
-};

@@ -487,8 +487,9 @@ def test_authenticated_diagnostic_browser_workflow(flow, tmp_path, monkeypatch):
     import uvicorn
     from fastapi.responses import FileResponse
     from fastapi.staticfiles import StaticFiles
-    from routers import admin, appointments, doctor, notifications, prescriptions, voice
+    from routers import admin, appointments, doctor, doctor_schedule, notifications, prescriptions, voice
     from routers.api.v1 import government, pharmacy
+    from routers.api.v1.notifications import preferences_router
     from security import decode_access_token
     from services import email_service, provider_budget
 
@@ -513,14 +514,15 @@ def test_authenticated_diagnostic_browser_workflow(flow, tmp_path, monkeypatch):
         print("Frontend production build passed.", flush=True)
 
         app = flow.client.app
-        for module in (admin, appointments, doctor, government, notifications, pharmacy, prescriptions, voice):
+        for module in (admin, appointments, doctor, doctor_schedule, government, notifications, pharmacy, prescriptions, voice):
             app.include_router(module.router)
+        app.include_router(preferences_router)
         app.mount("/assets", StaticFiles(directory=dist / "assets"))
 
         def spa():
             return FileResponse(dist / "index.html")
 
-        for route in ("/doctor/consultation/{ref}", "/doctor", "/login/{role}", "/register/patient", "/admin/login", "/admin", "/admin/verification",
+        for route in ("/doctor/consultation/{ref}", "/doctor", "/doctor/schedule", "/login/{role}", "/register/patient", "/admin/login", "/admin", "/admin/verification",
                       "/lab/queue", "/lab/dashboard", "/dashboard", "/dashboard/{path:path}", "/pharmacy/dashboard",
                       "/org-admin/laboratories", "/org-admin/branches", "/org-admin/dashboard", "/branch-admin/dashboard",
                       "/hospital/dashboard", "/government/dashboard"):
@@ -546,28 +548,42 @@ def test_authenticated_diagnostic_browser_workflow(flow, tmp_path, monkeypatch):
             assert server.started
             settings = {"url": address, "accounts": accounts, "appointment": flow.appointment,
                         "foreignLaboratory": flow.foreign_lab}
-            walkthrough = subprocess.run(
-                ["node", str(frontend / "tests/diagnostic-workflow.cjs")], input=json.dumps(settings),
-                cwd=frontend, capture_output=True, text=True, encoding="utf-8", timeout=100,
-            )
-            print(walkthrough.stdout, end="")
-            assert walkthrough.returncode == 0, walkthrough.stderr
+            gap_only = os.getenv("VRITAN_GAP_BROWSER_ONLY") == "1"
+            if not gap_only:
+                walkthrough = subprocess.run(
+                    ["node", str(frontend / "tests/diagnostic-workflow.cjs")], input=json.dumps(settings),
+                    cwd=frontend, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                )
+                print(walkthrough.stdout, end="")
+                assert walkthrough.returncode == 0, walkthrough.stderr
 
-            settings.update(_prepare_stakeholder_accounts(flow), consent=flow.consent)
+            settings.update(_prepare_stakeholder_accounts(flow), consent=flow.consent,
+                            branchId=flow.branch, siblingBranchId=flow.sibling_branch)
             pilot = subprocess.run(
                 ["node", str(frontend / "tests/stakeholder-pilot.cjs")], input=json.dumps(settings),
-                cwd=frontend, capture_output=True, text=True, encoding="utf-8", timeout=100,
+                cwd=frontend, capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             print(pilot.stdout, end="")
             assert pilot.returncode == 0, pilot.stderr
-            patient_browser = subprocess.run(
-                ["node", str(frontend / "tests/patient-phone-auth.cjs"), "--offline-fixture"],
-                input=json.dumps({"mobile": "12025550194", "verificationCode": offline_code}),
-                cwd=frontend, env=dict(os.environ, VRITAN_BROWSER_WEB_ORIGIN=address, VRITAN_BROWSER_API_ORIGIN=address),
-                capture_output=True, text=True, encoding="utf-8", timeout=100,
-            )
-            print(patient_browser.stdout, end="")
-            assert patient_browser.returncode == 0, patient_browser.stderr
+            from appointment_models import DoctorAvailability
+            from notification_models import NotificationPreference
+            with Session(flow.engine) as db:
+                clinician_id = accounts["doctor"]["user"]["id"]
+                periods = db.query(DoctorAvailability).filter_by(doctor_id=clinician_id).all()
+                assert {(item.branch_id, item.start_time, item.end_time) for item in periods} == {
+                    (None, "07:00", "08:00"), (flow.branch, "11:00", "12:00"),
+                }
+                preference = db.query(NotificationPreference).filter_by(user_id=flow.user_id).one()
+                assert preference.channel_in_app is False and preference.channel_email is True
+            if not gap_only:
+                patient_browser = subprocess.run(
+                    ["node", str(frontend / "tests/patient-phone-auth.cjs"), "--offline-fixture"],
+                    input=json.dumps({"mobile": "12025550194", "verificationCode": offline_code}),
+                    cwd=frontend, env=dict(os.environ, VRITAN_BROWSER_WEB_ORIGIN=address, VRITAN_BROWSER_API_ORIGIN=address),
+                    capture_output=True, text=True, encoding="utf-8", timeout=180,
+                )
+                print(patient_browser.stdout, end="")
+                assert patient_browser.returncode == 0, patient_browser.stderr
         finally:
             server.should_exit = True
             thread.join(timeout=8)

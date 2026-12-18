@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { DataTable } from "./components/DataTable";
 import { StatusBadge } from "./components/StatusBadge";
 import { SearchBar } from "./components/SearchBar";
@@ -18,6 +18,7 @@ export function VerificationPanel({ pendingData, loading, onAction, processingId
   ];
 
   const getActiveList = () => {
+    if (activeTab === "government") return pendingData.government_authorities || [];
     return pendingData[activeTab] || [];
   };
 
@@ -48,7 +49,7 @@ export function VerificationPanel({ pendingData, loading, onAction, processingId
     }
   };
 
-  const renderRow = (item, idx) => {
+  const renderRow = (item) => {
     const isWorking = processingId === `${activeTab.slice(0, -1)}-${item.id}`;
     
     // Quick wrapper to handle action clicks with standard reasons
@@ -139,8 +140,13 @@ export function VerificationPanel({ pendingData, loading, onAction, processingId
             <td className="px-5 py-4"><StatusBadge status={item.status} /></td>
             <td className="px-5 py-4">
               {item.docs?.gov_id_card && (
-                <button onClick={() => onViewDoc("government", item.id)} className="text-[11px] font-bold text-emerald-600 hover:text-emerald-800 text-left">
+                <button onClick={() => onViewDoc("government_identity", item.id)} className="block text-[11px] font-bold text-emerald-600 hover:text-emerald-800 text-left">
                   📄 Official ID Card
+                </button>
+              )}
+              {item.docs?.authorization_letter && (
+                <button onClick={() => onViewDoc("government_authorization", item.id)} className="block text-[11px] font-bold text-emerald-600 hover:text-emerald-800 text-left">
+                  Authorization letter
                 </button>
               )}
             </td>

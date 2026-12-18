@@ -1,4 +1,3 @@
-import React from 'react';
 import { PatientProfileProvider } from './PatientProfileContext';
 import { NotificationProvider } from './NotificationContext';
 import { MedicalRecordProvider } from './MedicalRecordContext';

@@ -1,4 +1,5 @@
 import base64
+import inspect
 import json
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -65,6 +66,19 @@ def fixture_db_session():
         Base.metadata.drop_all(bind=engine)
 
 
+def _make_client(asgi_app, peer):
+    """Build TestClient with a deterministic client peer across Starlette versions."""
+    if "client" in inspect.signature(TestClient.__init__).parameters:
+        return TestClient(asgi_app, client=peer)
+
+    async def pinned_client_app(scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            scope = {**scope, "client": peer}
+        await asgi_app(scope, receive, send)
+
+    return TestClient(pinned_client_app)
+
+
 @pytest.fixture(name="client")
 def fixture_client(db_session):
     def override_get_db():
@@ -74,7 +88,8 @@ def fixture_client(db_session):
             pass
 
     app.dependency_overrides[get_db] = override_get_db
-    yield TestClient(app, client=("127.0.0.1", 10123))
+    with _make_client(app, ("127.0.0.1", 10123)) as test_client:
+        yield test_client
     app.dependency_overrides.clear()
 
 

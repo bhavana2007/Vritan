@@ -27,8 +27,10 @@ const fieldsByRole = {
   lab_tech: [["techName", "Representative name"], ["email", "Professional email", "email"], ["labName", "Laboratory name"],
     ["labLicense", "Laboratory licence number"], ["labAddress", "Laboratory address"], ["techEmployeeId", "Employee ID"], ["file", "Laboratory licence", "file"]],
   government_authority: [["officerName", "Authorized officer name"], ["email", "Official email", "email"], ["agencyName", "Agency name"],
-    ["designation", "Designation"], ["jurisdictionLevel", "Jurisdiction level", ["National", "State", "District"]],
-    ["jurisdictionRegion", "Jurisdiction region"], ["document", "Agency authorization", "file"]],
+    ["designation", "Designation"], ["governmentEmployeeId", "Government employee ID"],
+    ["jurisdictionLevel", "Jurisdiction level", ["National", "State", "District"]],
+    ["assignedState", "Assigned state"], ["assignedDistrict", "Assigned district"],
+    ["gov_id_card", "Official ID card", "file"], ["authorization_letter", "Agency authorization", "file"]],
 };
 
 function multipart(fields, files) {
@@ -101,8 +103,9 @@ export default function AccountApplication() {
     } else {
       let response;
       if (!phone) throw new Error(profile.has_password ? "Enter your mobile number to continue." : "Verify your mobile number to continue.");
-      if (files.document) {
-        try { await accountApi.post(`/roles/${role}/evidence`, multipart({}, { document: files.document })); }
+      const enrollmentEvidence = files.document || files.authorization_letter;
+      if (enrollmentEvidence) {
+        try { await accountApi.post(`/roles/${role}/evidence`, multipart({}, { document: enrollmentEvidence })); }
         catch (failure) { if (failure.status !== 409) throw failure; }
       }
       if (role === "doctor") response = await submitRole("/register-doctor", multipart({ name: fields.fullName, email: fields.email, phone,
@@ -119,9 +122,18 @@ export default function AccountApplication() {
       if (role === "lab_tech") response = await submitRole("/register-lab", multipart({ lab_name: fields.labName,
         lab_license_number: fields.labLicense, lab_address: fields.labAddress, tech_name: fields.techName, tech_employee_id: fields.techEmployeeId,
         tech_email: fields.email, tech_phone: phone }, files));
-      if (role === "government_authority") response = await submitRole("/register-gov-authority", { agency_name: fields.agencyName,
-        jurisdiction_level: fields.jurisdictionLevel, jurisdiction_region: fields.jurisdictionRegion, authorized_officer_name: fields.officerName,
-        designation: fields.designation, official_email: fields.email, official_phone: phone });
+      if (role === "government_authority") {
+        response = await submitRole("/register-gov-authority", {
+          agency_name: fields.agencyName, jurisdiction_level: fields.jurisdictionLevel,
+          jurisdiction_region: fields.assignedDistrict || fields.assignedState || "India",
+          state: fields.assignedState, district: fields.assignedDistrict, authorized_officer_name: fields.officerName,
+          designation: fields.designation, gov_employee_id: fields.governmentEmployeeId,
+          official_email: fields.email, official_phone: phone,
+        });
+        await submitRole("/register-gov-authority/evidence", multipart({
+          evidence_upload_token: response.evidence_upload_token,
+        }, { gov_id_card: files.gov_id_card, authorization_letter: files.authorization_letter }));
+      }
       navigate("/account", { replace: true, state: { emailDelivery: {
         role, sent: response?.email_sent === true, error: response?.email_error, retryAfter: response?.retry_after,
       } } });
@@ -156,7 +168,10 @@ export default function AccountApplication() {
         </section>
         <form method="post" className="space-y-5 rounded-xl border border-slate-200 bg-white p-5" onSubmit={(event) => { event.preventDefault(); act(submit); }}>
           <div className="grid gap-4 sm:grid-cols-2">
-            {fieldsByRole[role].map(([name, label, type = "text", required = true]) => (
+            {fieldsByRole[role].filter(([name]) =>
+              (name !== "assignedState" || fields.jurisdictionLevel !== "National")
+              && (name !== "assignedDistrict" || fields.jurisdictionLevel === "District")
+            ).map(([name, label, type = "text", required = true]) => (
               <div className={`block text-sm font-medium ${type === "checkbox" ? "sm:col-span-2" : ""}`} key={name}>
                 {type !== "checkbox" && <label className="block" htmlFor={role + "-" + name}>{label}</label>}
                 {Array.isArray(type) ? <select id={role + "-" + name} name={name} required={required} value={fields[name] ?? ""} className={inputStyle}

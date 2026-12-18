@@ -1,5 +1,3 @@
-import React from "react";
-
 function Timeline({ events }) {
   const getEventIcon = (type) => {
     const icons = {

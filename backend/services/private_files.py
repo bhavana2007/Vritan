@@ -11,7 +11,9 @@ from uuid import uuid4
 from fastapi import HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
 
-from settings import hosted, upload_workspace
+import requests
+
+from settings import hosted, storage_provider, upload_workspace
 
 UPLOAD_ROOT = upload_workspace()
 MAX_DOCUMENT_BYTES = 10 * 1024 * 1024
@@ -220,7 +222,147 @@ def _s3():
     )
 
 
+class _SupabaseStreamingBody:
+    """Adapter matching boto3 StreamingBody methods over a streamed HTTP response."""
+
+    def __init__(self, response: requests.Response):
+        self._response = response
+
+    def iter_chunks(self, chunk_size: int = 64 * 1024):
+        yield from self._response.iter_content(chunk_size=chunk_size)
+
+    def read(self, amt: int | None = None) -> bytes:
+        data = self._response.content
+        return data[:amt] if amt is not None else data
+
+    def close(self):
+        self._response.close()
+
+
+def _supabase_headers() -> dict[str, str]:
+    key = os.environ["SUPABASE_SERVICE_ROLE_KEY"].strip()
+    return {"apikey": key, "Authorization": f"Bearer {key}"}
+
+
+def _supabase_base() -> tuple[str, str]:
+    url = os.environ["SUPABASE_URL"].strip().rstrip("/")
+    bucket = os.environ["SUPABASE_STORAGE_BUCKET"].strip()
+    return f"{url}/storage/v1", bucket
+
+
+def _supabase_is_missing(resp: requests.Response) -> bool:
+    if resp.status_code == 404:
+        return True
+    if resp.status_code == 400:
+        try:
+            body = resp.json()
+            code = str(body.get("statusCode") or body.get("error") or "").lower()
+            msg = str(body.get("message") or "").lower()
+            return "404" in code or "not_found" in code or "not found" in msg
+        except ValueError:
+            return False
+    return False
+
+
+def _supabase_request(operation: str, **kwargs):
+    try:
+        base, bucket = _supabase_base()
+        headers = _supabase_headers()
+    except KeyError:
+        raise HTTPException(status_code=503, detail="Private storage is unavailable") from None
+
+    try:
+        if operation == "head_bucket":
+            resp = requests.get(
+                f"{base}/bucket/{quote(bucket, safe='')}",
+                headers=headers, allow_redirects=False, timeout=(3, 8),
+            )
+            if not resp.ok:
+                raise HTTPException(status_code=503, detail="Private storage is unavailable")
+            if resp.json().get("public") is not False:
+                raise HTTPException(status_code=503, detail="Private storage bucket must be private")
+            return {}
+
+        key = quote(kwargs["Key"], safe="/")
+        if operation == "head_object":
+            resp = requests.head(
+                f"{base}/object/{quote(bucket, safe='')}/{key}",
+                headers=headers, allow_redirects=False, timeout=(3, 8),
+            )
+            if _supabase_is_missing(resp):
+                raise HTTPException(status_code=404, detail="Uploaded file is not available")
+            if not resp.ok:
+                raise HTTPException(status_code=503, detail="Private storage is unavailable")
+            length = int(resp.headers.get("Content-Length") or "0")
+            if length <= 0:
+                probe = requests.get(
+                    f"{base}/object/{quote(bucket, safe='')}/{key}",
+                    headers={**headers, "Range": "bytes=0-0"}, allow_redirects=False, timeout=(3, 8),
+                )
+                if _supabase_is_missing(probe):
+                    raise HTTPException(status_code=404, detail="Uploaded file is not available")
+                if not probe.ok:
+                    raise HTTPException(status_code=503, detail="Private storage is unavailable")
+                cr = probe.headers.get("Content-Range", "")
+                if "/" in cr and cr.rsplit("/", 1)[-1].isdigit():
+                    length = int(cr.rsplit("/", 1)[-1])
+                else:
+                    length = int(probe.headers.get("Content-Length") or len(probe.content))
+            return {"ContentLength": length}
+
+        if operation == "get_object":
+            req_headers = {**headers}
+            if kwargs.get("Range"):
+                req_headers["Range"] = kwargs["Range"]
+            resp = requests.get(
+                f"{base}/object/{quote(bucket, safe='')}/{key}",
+                headers=req_headers, stream=True, allow_redirects=False, timeout=(3, 15),
+            )
+            if _supabase_is_missing(resp):
+                resp.close()
+                raise HTTPException(status_code=404, detail="Uploaded file is not available")
+            if not resp.ok:
+                resp.close()
+                raise HTTPException(status_code=503, detail="Private storage is unavailable")
+            return {"Body": _SupabaseStreamingBody(resp)}
+
+        if operation == "put_object":
+            put_headers = {
+                **headers,
+                "Content-Type": kwargs["ContentType"],
+                "Content-Length": str(kwargs["ContentLength"]),
+                "x-upsert": "false",
+            }
+            resp = requests.post(
+                f"{base}/object/{quote(bucket, safe='')}/{key}",
+                headers=put_headers, data=kwargs["Body"], allow_redirects=False, timeout=(3, 20),
+            )
+            if not resp.ok:
+                raise HTTPException(status_code=503, detail="Private storage is unavailable")
+            return {}
+
+        if operation == "delete_object":
+            resp = requests.delete(
+                f"{base}/object/{quote(bucket, safe='')}",
+                headers={**headers, "Content-Type": "application/json"},
+                json={"prefixes": [kwargs["Key"]]}, allow_redirects=False, timeout=(3, 8),
+            )
+            if _supabase_is_missing(resp):
+                return {}
+            if not resp.ok:
+                raise HTTPException(status_code=503, detail="Private storage is unavailable")
+            return {}
+    except HTTPException:
+        raise
+    except (requests.RequestException, ValueError):
+        raise HTTPException(status_code=503, detail="Private storage is unavailable") from None
+    raise HTTPException(status_code=503, detail="Private storage is unavailable")
+
+
 def _request(operation, **kwargs):
+    if storage_provider() == "supabase":
+        return _supabase_request(operation, **kwargs)
+
     from botocore.exceptions import BotoCoreError, ClientError
 
     try:

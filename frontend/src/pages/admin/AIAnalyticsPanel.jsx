@@ -1,4 +1,3 @@
-import React from "react";
 import { StatCard } from "./components/StatCard";
 import { ChartCard } from "./components/ChartCard";
 

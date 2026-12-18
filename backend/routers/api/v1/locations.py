@@ -322,3 +322,18 @@ def build_transient_directions_url(
         origin_address=payload.origin_address,
     )
     return success_response({**loc, **urls}, "Directions URL generated without storing origin.")
+
+
+@router.get("/geo-hierarchy")
+def geo_hierarchy_dropdowns(
+    country: Optional[str] = Query(default=None),
+    state: Optional[str] = Query(default=None),
+    district: Optional[str] = Query(default=None),
+    mandal: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    from services.geo_registry import get_geo_hierarchy
+
+    data = get_geo_hierarchy(db, country=country, state=state, district=district, mandal=mandal)
+    db.commit()
+    return success_response(data, "Cascading geographical hierarchy loaded.")

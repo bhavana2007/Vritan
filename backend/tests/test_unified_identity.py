@@ -1,3 +1,4 @@
+import inspect as py_inspect
 import json
 from datetime import date, timedelta
 
@@ -32,6 +33,19 @@ def good(response):
     return response.json()
 
 
+def _make_client(asgi_app, peer):
+    """Build TestClient with a deterministic client peer across Starlette versions."""
+    if "client" in py_inspect.signature(TestClient.__init__).parameters:
+        return TestClient(asgi_app, client=peer)
+
+    async def pinned_client_app(scope, receive, send):
+        if scope.get("type") in ("http", "websocket"):
+            scope = {**scope, "client": peer}
+        await asgi_app(scope, receive, send)
+
+    return TestClient(pinned_client_app)
+
+
 @pytest.fixture
 def identity_env(monkeypatch, tmp_path):
     db_engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -55,7 +69,7 @@ def identity_env(monkeypatch, tmp_path):
     monkeypatch.setattr(auth, "verify_firebase_token", phone)
     app.dependency_overrides[get_db] = db_override
     try:
-        with TestClient(app, client=("127.0.0.1", 35421)) as client:
+        with _make_client(app, ("127.0.0.1", 35421)) as client:
             yield client, db_engine, codes, identities
     finally:
         app.dependency_overrides.pop(get_db, None)
@@ -276,7 +290,9 @@ def test_professional_registration_requires_email_otp_and_approval(identity_env,
             "lab_address": "Synthetic Address", "tech_employee_id": "EMP-22"}, "files": {"file": PDF}}
     else:
         path, options = "/register-gov-authority", {"json": {"agency_name": "Synthetic Authority", "official_email": email,
-            "official_phone": phone, "jurisdiction_region": "Synthetic Region", "designation": "Commissioner", "password": PASSWORD}}
+            "official_phone": phone, "jurisdiction_level": "National", "jurisdiction_region": "India",
+            "authorized_officer_name": "Synthetic Officer", "designation": "Commissioner",
+            "gov_employee_id": "EMP-GOV-501", "password": PASSWORD}}
     if google:
         assert client.post(path, headers=enrollment, **options).status_code == 422
         good(client.post("/account/link/phone", headers=account_headers,
@@ -284,7 +300,7 @@ def test_professional_registration_requires_email_otp_and_approval(identity_env,
         if role in {"pharmacist", "government_authority"}:
             assert client.post(path, headers=enrollment, **options).status_code == 422
             good(client.post(f"/account/roles/{role}/evidence", headers=account_headers, files={"document": PDF}))
-    good(client.post(path, headers=enrollment, **options))
+    registration = good(client.post(path, headers=enrollment, **options))
     assert list(codes) == [email]
     if not google:
         assert client.post("/login", json=credentials).status_code == 403
@@ -300,6 +316,16 @@ def test_professional_registration_requires_email_otp_and_approval(identity_env,
     kind = {"doctor": "doctor", "hospital_admin": "hospital", "pharmacist": "pharmacy",
             "lab_tech": "lab", "government_authority": "government"}[role]
     admin_headers = bearer(admin_token(client, engine))
+    if role == "government_authority":
+        decision_path = f"/admin/organizations/{kind}/{target_id}/action"
+        assert client.post(decision_path, headers=admin_headers,
+                           json={"action": "APPROVE", "reason": "eligibility_verified"}).status_code == 409
+        evidence_path = "/register-gov-authority/evidence"
+        files = {"gov_id_card": PDF, "authorization_letter": PDF}
+        assert client.post(evidence_path, data={"evidence_upload_token": "invalid"}, files=files).status_code == 403
+        good(client.post(evidence_path, data={"evidence_upload_token": registration["evidence_upload_token"]}, files=files))
+        assert client.get(f"/admin/verification-document/government_identity/{target_id}", headers=admin_headers).status_code == 200
+        assert client.get(f"/admin/verification-document/government_authorization/{target_id}", headers=admin_headers).status_code == 200
     good(client.post(f"/admin/organizations/{kind}/{target_id}/action", headers=admin_headers,
                      json={"action": "APPROVE", "reason": "eligibility_verified"}))
     assert good(client.post("/account/switch", headers=account_headers, json={"role": role}))["user"]["role"] == role
@@ -523,12 +549,18 @@ def test_same_email_multi_role_application_and_role_bound_otps(identity_env, mon
         "agency_name": "Shared Email Health Agency",
         "official_email": shared_email,
         "official_phone": "9876543210",
+        "jurisdiction_level": "State",
+        "state": "Andhra Pradesh",
         "jurisdiction_region": "Andhra Pradesh",
         "authorized_officer_name": "Test Officer",
         "designation": "Health Officer",
+        "gov_employee_id": "EMP-GOV-502",
         "password": PASSWORD,
     }))
     assert gov_reg["status"] == "PENDING_EMAIL_VERIFICATION"
+    good(client.post("/register-gov-authority/evidence",
+                     data={"evidence_upload_token": gov_reg["evidence_upload_token"]},
+                     files={"gov_id_card": PDF, "authorization_letter": PDF}))
     gov_otp = role_codes[(shared_email, "government_authority")]
 
     # 2. Unauthenticated doctor registration with the same email requires account ownership proof

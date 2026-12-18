@@ -1,8 +1,8 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect } from 'react';
 import { notificationsApi } from '../api/notifications';
 import { useAuth } from '../hooks/useAuth';
 
-const NotificationContext = createContext(null);
+import { NotificationContext } from './notifications';
 
 export function NotificationProvider({ children }) {
   const { token } = useAuth();
@@ -85,9 +85,3 @@ export function NotificationProvider({ children }) {
     </NotificationContext.Provider>
   );
 }
-
-export const useNotifications = () => {
-  const context = useContext(NotificationContext);
-  if (!context) throw new Error("useNotifications must be used within NotificationProvider");
-  return context;
-};

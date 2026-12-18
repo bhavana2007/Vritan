@@ -1,5 +1,3 @@
-import React from "react";
-
 function StatCard({ title, value, icon, color, description, trend, trendValue }) {
   const colorClasses = {
     blue: "bg-blue-50 text-blue-700 border border-blue-200",

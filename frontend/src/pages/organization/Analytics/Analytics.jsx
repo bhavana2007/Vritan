@@ -1,7 +1,7 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../../../hooks/useAuth';
 import api from '../../../services/api';
-import { BarChart2, TrendingUp, Users, Activity, Calendar, Building, Building2, Droplet, Search } from 'lucide-react';
+import { TrendingUp, Users, Activity, Calendar, Building, Building2, Droplet } from 'lucide-react';
 import OrgAdminSidebar from '../../../components/OrgAdminSidebar';
 
 const OrgAdminAnalytics = () => {

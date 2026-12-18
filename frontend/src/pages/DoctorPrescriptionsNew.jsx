@@ -38,7 +38,7 @@ function formatText(value) {
 }
 
 function DoctorPrescriptions() {
-  const { token, user } = useAuth();
+  const { token } = useAuth();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const [prescriptions, setPrescriptions] = useState([]);
@@ -125,11 +125,6 @@ function DoctorPrescriptions() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  function handleCreateNew() {
-    setSelectedPrescription(null);
-    navigate("/doctor/patients");
-  }
-
   function handleViewPrescription(prescription) {
     setSelectedPrescription(prescription);
     setViewMode("view");
@@ -161,8 +156,6 @@ function DoctorPrescriptions() {
     const diffHours = (now - createdTime) / (1000 * 60 * 60);
     return diffHours <= 1;
   }
-
-  const doctorDisplayName = user?.name || user?.email || "Doctor";
 
   if (effectiveViewMode === "create") {
     return (

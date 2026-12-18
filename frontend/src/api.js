@@ -5,7 +5,7 @@ export const IS_STAGING = import.meta.env.MODE === "staging";
 
 const enrollmentPaths = new Set(["/register", "/register/doctor", "/register-doctor", "/register-hospital",
   "/register-pharmacy", "/register-gov-authority", "/register-lab", "/application-status",
-  "/account/google", "/account/branch-invitation"]);
+  "/application-status/request-otp", "/account/google", "/account/branch-invitation"]);
 
 export function stagingHeaders(endpoint) {
   if (!IS_STAGING || !enrollmentPaths.has(endpoint.split("?", 1)[0])) return {};

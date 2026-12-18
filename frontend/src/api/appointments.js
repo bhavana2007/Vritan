@@ -9,7 +9,7 @@ export const appointmentsApi = {
   getIndependentDoctors: () => apiClient.get("/patient/appointments/independent-doctors"),
   getTelemedicineDoctors: () => apiClient.get("/patient/appointments/telemedicine-doctors"),
   getDoctorById: (doctorId) => apiClient.get(`/patient/appointments/doctors/by-user/${doctorId}`),
-  getAvailableSlots: (doctorId, date) => apiClient.get(`/api/v1/appointments/slots?doctor_id=${doctorId}&date=${date}`),
+  getAvailableSlots: (doctorId, date, branchId) => apiClient.get(`/api/v1/appointments/slots?doctor_id=${doctorId}&date=${date}${branchId ? `&branch_id=${branchId}` : "&scope=independent"}`),
   lockSlot: (data) => apiClient.post("/api/v1/appointments/slots/lock", data),
   bookAppointment: (data) => apiClient.post("/api/v1/appointments/book", data),
   getBookingStatus: (data) => {

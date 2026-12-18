@@ -1,8 +1,10 @@
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
 from sqlalchemy.orm import Session
-from typing import List, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 from datetime import datetime, date, timedelta, timezone
 from pydantic import BaseModel
+import logging
+import json
 import uuid
 
 from appointment_utils import (
@@ -13,9 +15,12 @@ from appointment_utils import (
     sync_appointment_status,
 )
 from database import get_db
-from org_models import OrganizationMembership, OrganizationEmployeeAssignment
-from models import Appointment, User, Doctor, Patient, Branch, Department, DoctorAvailability, DoctorAvailabilityException, AppointmentSlot, AppointmentSlotLock
+from models import Appointment, User, Doctor, Patient, Branch, Department, DoctorAvailability, AppointmentSlot, AppointmentSlotLock
 from security import get_current_user
+from services.clinician_schedule import ensure_slot_clear, override_allows, schedule_override, schedule_viewer
+from surveillance_models import ConsultationCompletionOutbox, ConsultationReport
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/appointments", tags=["Appointments"])
 NON_BLOCKING_APPOINTMENT_STATUSES = ("Cancelled", "Missed")
@@ -43,65 +48,43 @@ def get_available_slots(
     doctor_id: int,
     date: date,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(schedule_viewer),
+    branch_id: int | None = None,
+    scope: str | None = None,
 ):
     """
     Dynamically generates bookable slots based on doctor availability, exceptions, and existing bookings.
     """
     # 0. RBAC Validation for Hospital Admin
-    if current_user.role == "hospital_admin":
-        memberships = db.query(OrganizationMembership).filter(
-            OrganizationMembership.user_id == current_user.id,
-            OrganizationMembership.role == "admin",
-            OrganizationMembership.status == "ACTIVE"
-        ).all()
-        org_ids = [m.organization_id for m in memberships]
-        if not org_ids:
-            raise HTTPException(status_code=403, detail="Not authorized for any organization")
-            
-        assignment = db.query(OrganizationEmployeeAssignment).filter(
-            OrganizationEmployeeAssignment.user_id == doctor_id,
-            OrganizationEmployeeAssignment.organization_id.in_(org_ids),
-            OrganizationEmployeeAssignment.status == "ACTIVE"
-        ).first()
-        
-        if not assignment:
-            raise HTTPException(status_code=403, detail="Not authorized to view this doctor's slots")
+    if current_user.role in {"hospital_admin", "branch_admin"}:
+        from routers.doctor_schedule import _read_scope
+
+        _, branch_id = _read_scope(db, current_user, doctor_id, branch_id)
+        scope = "branch"
 
     # 1. Fetch weekly schedule for the given day of week (0=Monday)
     day_of_week = date.weekday()
-    availabilities = db.query(DoctorAvailability).filter(
+    schedule = db.query(DoctorAvailability).filter(
         DoctorAvailability.doctor_id == doctor_id,
-        DoctorAvailability.day_of_week == day_of_week
-    ).all()
+        DoctorAvailability.day_of_week == day_of_week,
+        DoctorAvailability.is_deleted.is_(False),
+    )
+    if branch_id is not None or scope == "independent":
+        schedule = schedule.filter(DoctorAvailability.branch_id == branch_id)
+    availabilities = schedule.all()
 
     # 2. Fetch exceptions for the given date
-    exception = db.query(DoctorAvailabilityException).filter(
-        DoctorAvailabilityException.doctor_id == doctor_id,
-        DoctorAvailabilityException.exception_date == date
-    ).first()
-
-    # If full day leave
-    if exception and exception.exception_type in ["Holiday", "Emergency Leave", "Leave"]:
-        if not exception.start_time and not exception.end_time:
-            return [] # Full day leave
+    exception = schedule_override(db, doctor_id, date)
+    if exception and exception.exception_type != "Partial":
+        return []
 
     # Determine base intervals
     base_intervals = []
-    if exception and exception.exception_type == "Partial":
-        # Override the whole day with this specific time block
+    for period in availabilities:
         base_intervals.append({
-            "start": exception.start_time,
-            "end": exception.end_time,
-            "duration": 30 # Default if unknown
+            "start": period.start_time, "end": period.end_time, "duration": period.slot_duration_minutes,
+            "branch_id": period.branch_id,
         })
-    else:
-        for a in availabilities:
-            base_intervals.append({
-                "start": a.start_time,
-                "end": a.end_time,
-                "duration": a.slot_duration_minutes
-            })
 
     if not base_intervals:
         return []
@@ -116,6 +99,9 @@ def get_available_slots(
         while curr + timedelta(minutes=duration) <= end_time:
             slot_start = curr.strftime("%H:%M")
             slot_end = (curr + timedelta(minutes=duration)).strftime("%H:%M")
+            if not override_allows(exception, slot_start, slot_end):
+                curr += timedelta(minutes=duration)
+                continue
             
             # Format time like "09:00 AM" for frontend compatibility
             time_formatted = curr.strftime("%I:%M %p")
@@ -125,7 +111,8 @@ def get_available_slots(
                 "start_time": slot_start,
                 "end_time": slot_end,
                 "available": True,
-                "id": f"temp-{slot_start}"
+                "id": f"temp-{slot_start}",
+                "branch_id": interval["branch_id"],
             })
             curr += timedelta(minutes=duration)
 
@@ -141,7 +128,7 @@ def get_available_slots(
         AppointmentSlot.is_deleted.is_(False),
     ).all()
     
-    db_slot_map = {s.start_time: s for s in db_slots}
+    db_slot_map = {(slot.branch_id, slot.start_time): slot for slot in db_slots}
     
     # Also check direct appointments just in case
     appointments = db.query(Appointment).filter(
@@ -160,7 +147,10 @@ def get_available_slots(
         if date == today_ist and s["start_time"] < current_ist_time_str:
             s["available"] = False
 
-        db_slot = db_slot_map.get(s["start_time"])
+        db_slot = db_slot_map.get((s["branch_id"], s["start_time"]))
+        if any((other.status == "BOOKED" or other.id in booked_slot_ids)
+               and other.start_time < s["end_time"] and s["start_time"] < other.end_time for other in db_slots):
+            s["available"] = False
         if db_slot:
             s["id"] = db_slot.id # Use real ID if exists
             
@@ -191,22 +181,23 @@ def lock_slot(
     if doctor is None or (hosted() and not doctor.is_verified):
         raise HTTPException(status_code=404, detail="Doctor is unavailable")
 
-    # Convert frontend time format "09:00 AM" to "HH:MM"
-    try:
-        parsed_time = datetime.strptime(payload.start_time, "%I:%M %p")
-        db_start_time = parsed_time.strftime("%H:%M")
-        db_end_time = (parsed_time + timedelta(minutes=30)).strftime("%H:%M") # Assuming 30 for simplicity, should derive from schedule
-    except ValueError:
-        db_start_time = payload.start_time
-        try:
-            db_end_time = (datetime.strptime(db_start_time, "%H:%M") + timedelta(minutes=30)).strftime("%H:%M")
-        except:
-            db_end_time = db_start_time
+    parsed_time = slot_time(payload.date, payload.start_time)
+    if not parsed_time:
+        raise HTTPException(422, "Enter a valid appointment time")
+    db_start_time = parsed_time.strftime("%H:%M")
+    selected_branch = payload.branch_id
+    legacy_scope = "branch_id" not in payload.model_fields_set
+    if legacy_scope:
+        options = get_available_slots(payload.doctor_id, payload.date, db, current_user)
+        branches = {item["branch_id"] for item in options if item["start_time"] == db_start_time}
+        if len(branches) == 1:
+            selected_branch = branches.pop()
 
     # Find or create AppointmentSlot
     db_slot = db.query(AppointmentSlot).filter(
         AppointmentSlot.doctor_id == payload.doctor_id,
         AppointmentSlot.date == payload.date,
+        AppointmentSlot.branch_id == selected_branch,
         AppointmentSlot.start_time == db_start_time,
         AppointmentSlot.is_deleted.is_(False),
     ).with_for_update().first()
@@ -219,12 +210,17 @@ def lock_slot(
         raise HTTPException(status_code=400, detail="Cannot lock a past time slot.")
 
     if not db_slot:
+        candidates = get_available_slots(payload.doctor_id, payload.date, db, current_user, selected_branch,
+                                         "independent" if selected_branch is None else "branch")
+        available = next((item for item in candidates if item["start_time"] == db_start_time and item["available"]), None)
+        if available is None:
+            raise HTTPException(409, "This time is no longer available at the selected practice")
         db_slot = AppointmentSlot(
             doctor_id=payload.doctor_id,
-            branch_id=payload.branch_id,
+            branch_id=selected_branch,
             date=payload.date,
             start_time=db_start_time,
-            end_time=db_end_time,
+            end_time=available["end_time"],
             status="AVAILABLE"
         )
         db.add(db_slot)
@@ -234,6 +230,7 @@ def lock_slot(
 
     if db_slot.status == "BOOKED":
         raise HTTPException(status_code=400, detail="Slot is already booked.")
+    ensure_slot_clear(db, payload.doctor_id, payload.date, db_slot.start_time, db_slot.end_time, slot_id=db_slot.id)
     
     if db_slot.status == "LOCKED":
         existing_lock = db.query(AppointmentSlotLock).filter(
@@ -387,10 +384,13 @@ def book_appointment(
     
     current_time = datetime.utcnow()
 
+    db.query(Doctor.user_id).filter(Doctor.user_id == payload.doctor_id).with_for_update().first()
     db_slot = _resolve_booking_slot(db, payload, lock=True)
 
     if not db_slot:
         raise HTTPException(status_code=400, detail="Invalid slot. Please select a slot first.")
+    if "branch_id" in payload.model_fields_set and db_slot.branch_id != payload.branch_id:
+        raise HTTPException(409, "The slot belongs to a different practice or branch")
 
     now_ist = get_current_ist_time().replace(second=0, microsecond=0)
     start = slot_time(db_slot.date, db_slot.start_time)
@@ -413,6 +413,7 @@ def book_appointment(
 
     if db_slot.status == "BOOKED":
         raise HTTPException(status_code=409, detail="Slot is already booked.")
+    ensure_slot_clear(db, payload.doctor_id, db_slot.date, db_slot.start_time, db_slot.end_time, slot_id=db_slot.id)
 
     from services.appointment_discovery import check_duplicate_patient_booking
 
@@ -442,7 +443,7 @@ def book_appointment(
             token_number=f"TKN-{uuid.uuid4().hex[:4].upper()}",
             patient_id=patient.id,
             doctor_id=payload.doctor_id,
-            branch_id=payload.branch_id,
+            branch_id=db_slot.branch_id,
             department_id=payload.department_id,
             slot_id=db_slot.id,
             appointment_type=payload.appointment_type or "Physical",
@@ -703,17 +704,199 @@ def start_appointment(
     return {"message": "Appointment started successfully."}
 
 
-@router.put("/{appointment_id_or_uid}/complete")
-def complete_appointment(
+class ConsultationReportPayload(BaseModel):
+    clinical_description: Optional[str] = None
+    clinical_notes: Optional[str] = None
+    chief_complaints: Optional[str] = None
+    chief_complaint: Optional[str] = None
+    symptoms: Optional[Union[List[str], str]] = None
+    clinical_observations: Optional[str] = None
+    preliminary_diagnosis: Optional[str] = None
+    final_diagnosis: Optional[str] = None
+    diagnosis: Optional[str] = None
+    differential_diagnosis: Optional[str] = None
+    prescribed_investigations: Optional[str] = None
+    laboratory_findings: Optional[str] = None
+    follow_up_recommendations: Optional[str] = None
+    follow_up_notes: Optional[str] = None
+    clinical_outcome: Optional[str] = None
+    probable_exposure_location: Optional[Union[Dict[str, Any], str]] = None
+    disease_onset_date: Optional[date] = None
+    diagnosis_date: Optional[date] = None
+    severity: Optional[str] = None
+    change_reason: Optional[str] = None
+    prescription_id: Optional[int] = None
+
+
+def _run_surveillance_hook(
+    db: Session,
+    apt: Appointment,
+    doctor_user_id: int,
+    payload: Optional[ConsultationReportPayload],
+    *,
+    finalize: bool,
+    change_reason: Optional[str] = None,
+) -> Optional[ConsultationReport]:
+    if not payload and not finalize:
+        return None
+    data = payload.model_dump(exclude_none=True) if payload else {}
+    report: Optional[ConsultationReport] = None
+    job = None
+    try:
+        from services.surveillance_pipeline import process_surveillance_job, upsert_consultation_report
+
+        # Stage 1: Durably persist consultation report & queued surveillance job FIRST so jobs cannot be silently lost
+        with db.begin_nested():
+            report, job = upsert_consultation_report(
+                db,
+                apt,
+                doctor_user_id,
+                data,
+                finalize=finalize,
+                change_reason=change_reason or data.get("change_reason"),
+                is_synthetic=False,
+                allow_gemini=False,
+                process_immediately=False,
+            )
+        db.commit()
+
+        # Stage 2: Execute extraction & aggregation cleanly in isolated savepoint; any failure leaves durable job for retry
+        if job and job.status == "queued":
+            try:
+                with db.begin_nested():
+                    process_surveillance_job(db, job, allow_gemini=False)
+                db.commit()
+            except Exception as proc_exc:
+                log.warning(
+                    "Surveillance inline dispatch deferred for retry on appointment %s (job %s): %s",
+                    apt.appointment_uid,
+                    getattr(job, "id", None),
+                    type(proc_exc).__name__,
+                )
+                try:
+                    reloaded_job = db.get(type(job), job.id)
+                    if reloaded_job and reloaded_job.status == "processing":
+                        reloaded_job.status = "queued"
+                        reloaded_job.claim_until = None
+                        reloaded_job.last_error = type(proc_exc).__name__
+                        db.commit()
+                except Exception:
+                    db.rollback()
+        return report
+    except Exception as exc:
+        db.rollback()
+        log.warning("Surveillance report could not be saved for appointment %s: %s", apt.appointment_uid, type(exc).__name__)
+        return None
+
+
+def _serialize_consultation_report(report: Optional[ConsultationReport], apt: Appointment) -> Dict[str, Any]:
+    if not report:
+        return {
+            "exists": False,
+            "appointment_uid": apt.appointment_uid,
+            "appointment_status": apt.status,
+            "revision_number": 0,
+            "is_finalized": False,
+        }
+    return {
+        "exists": True,
+        "id": report.id,
+        "appointment_uid": apt.appointment_uid,
+        "appointment_status": apt.status,
+        "clinical_description": report.clinical_description,
+        "chief_complaints": report.chief_complaints,
+        "symptoms": report.symptoms_json,
+        "clinical_observations": report.clinical_observations,
+        "preliminary_diagnosis": report.preliminary_diagnosis,
+        "final_diagnosis": report.final_diagnosis,
+        "differential_diagnosis": report.differential_diagnosis,
+        "prescribed_investigations": report.prescribed_investigations,
+        "laboratory_findings": report.laboratory_findings,
+        "follow_up_recommendations": report.follow_up_recommendations,
+        "clinical_outcome": report.clinical_outcome,
+        "probable_exposure_location": report.probable_exposure_location,
+        "disease_onset_date": report.disease_onset_date.isoformat() if report.disease_onset_date else None,
+        "diagnosis_date": report.diagnosis_date.isoformat() if report.diagnosis_date else None,
+        "severity": report.severity,
+        "is_finalized": bool(report.is_finalized),
+        "finalized_at": report.finalized_at.isoformat() if report.finalized_at else None,
+        "revision_number": report.revision_number,
+    }
+
+
+@router.get("/{appointment_id_or_uid}/consultation-report")
+def get_consultation_report(
     appointment_id_or_uid: str,
     db: Session = Depends(get_db),
     current_user: User = Depends(require_role(["doctor"]))
 ):
     apt = _lock_doctor_appointment(db, appointment_id_or_uid, current_user.id)
+    report = db.query(ConsultationReport).filter_by(appointment_id=apt.id).first()
+    return _serialize_consultation_report(report, apt)
+
+
+@router.put("/{appointment_id_or_uid}/consultation-report")
+def save_or_revise_consultation_report(
+    appointment_id_or_uid: str,
+    payload: ConsultationReportPayload,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(["doctor"]))
+):
+    apt = _lock_doctor_appointment(db, appointment_id_or_uid, current_user.id)
+    finalize = apt.status == "Completed"
+    report = _run_surveillance_hook(
+        db,
+        apt,
+        current_user.id,
+        payload,
+        finalize=finalize,
+        change_reason=payload.change_reason or ("clinical_correction" if finalize else "draft_saved"),
+    )
+    if report is None:
+        report = db.query(ConsultationReport).filter_by(appointment_id=apt.id).first()
+    return _serialize_consultation_report(report, apt)
+
+
+@router.put("/{appointment_id_or_uid}/complete")
+def complete_appointment(
+    appointment_id_or_uid: str,
+    payload: Optional[ConsultationReportPayload] = Body(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_role(["doctor"]))
+):
+    apt = _lock_doctor_appointment(db, appointment_id_or_uid, current_user.id)
+    if apt.status == "Completed" and payload is None:
+        existing = db.query(ConsultationReport).filter_by(appointment_id=apt.id, is_finalized=True).first()
+        if existing or db.get(ConsultationCompletionOutbox, apt.id):
+            return {
+                "message": "Appointment completed successfully.",
+                "consultation_report": _serialize_consultation_report(existing, apt) if existing else None,
+            }
     if apt.status != "Completed":
         if apt.status not in IN_CONSULTATION_STATUSES:
             raise HTTPException(status_code=409, detail="Only an appointment in consultation can be completed.")
         apt.status = "Completed"
         apt.completed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+    report = _run_surveillance_hook(
+        db,
+        apt,
+        current_user.id,
+        payload,
+        finalize=True,
+        change_reason="appointment_completed",
+    )
+    if report is None:
+        apt = _lock_doctor_appointment(db, appointment_id_or_uid, current_user.id)
+        apt.status = "Completed"
+        apt.completed_at = apt.completed_at or datetime.now(timezone.utc).replace(tzinfo=None)
+        pending = db.get(ConsultationCompletionOutbox, apt.id)
+        if pending is None:
+            pending = ConsultationCompletionOutbox(appointment_id=apt.id)
+            db.add(pending)
+        if payload or not pending.payload_json:
+            pending.payload_json = json.dumps(payload.model_dump(mode="json", exclude_none=True) if payload else {})
         db.commit()
-    return {"message": "Appointment completed successfully."}
+    return {
+        "message": "Appointment completed successfully.",
+        "consultation_report": _serialize_consultation_report(report, apt) if report else None,
+    }

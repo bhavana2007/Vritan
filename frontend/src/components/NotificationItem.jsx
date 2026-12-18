@@ -1,6 +1,4 @@
-import React from "react";
-
-function NotificationItem({ notification, onRead, onDismiss }) {
+function NotificationItem({ notification, onDismiss }) {
   const getNotificationIcon = (type) => {
     const icons = {
       access_approved: "✅",

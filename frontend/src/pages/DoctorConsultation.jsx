@@ -15,10 +15,26 @@ const DoctorConsultation = () => {
     const [accessRequest, setAccessRequest] = useState(null);
     const refreshState = useRef({ id: 0 });
     
-    // Clinical Notes
+    // Clinical Notes & Structured Surveillance Report Fields
     const [chiefComplaint, setChiefComplaint] = useState("");
     const [diagnosis, setDiagnosis] = useState("");
+    const [preliminaryDiagnosis, setPreliminaryDiagnosis] = useState("");
+    const [differentialDiagnosis, setDifferentialDiagnosis] = useState("");
     const [clinicalNotes, setClinicalNotes] = useState("");
+    const [investigations, setInvestigations] = useState("");
+    const [labFindings, setLabFindings] = useState("");
+    const [followUpNotes, setFollowUpNotes] = useState("");
+    const [clinicalOutcome, setClinicalOutcome] = useState("Under Treatment");
+    const [severity, setSeverity] = useState("");
+    const [onsetDate, setOnsetDate] = useState("");
+    const [exposureState, setExposureState] = useState("");
+    const [exposureDistrict, setExposureDistrict] = useState("");
+    const [exposureVerified, setExposureVerified] = useState(false);
+    const [reportRevision, setReportRevision] = useState(0);
+    const [changeReason, setChangeReason] = useState("");
+    const [savingReport, setSavingReport] = useState(false);
+    const [reportMessage, setReportMessage] = useState("");
+    const [showStructuredDetails, setShowStructuredDetails] = useState(false);
     
     // AI Summary
     const [aiPrompt, setAiPrompt] = useState("");
@@ -76,6 +92,40 @@ const DoctorConsultation = () => {
             if (requestId === refresh.id) setIsLoading(false);
         }
     }, [appointmentUid, clearPatientData]);
+
+    useEffect(() => {
+        let active = true;
+        apiClient.get(`/api/v1/appointments/${appointmentUid}/consultation-report`)
+            .then((rep) => {
+                if (!active || !rep?.exists) return;
+                setChiefComplaint(rep.chief_complaints || "");
+                setDiagnosis(rep.final_diagnosis || "");
+                setPreliminaryDiagnosis(rep.preliminary_diagnosis || "");
+                setDifferentialDiagnosis(rep.differential_diagnosis || "");
+                setClinicalNotes(rep.clinical_description || "");
+                setInvestigations(rep.prescribed_investigations || "");
+                setLabFindings(rep.laboratory_findings || "");
+                setFollowUpNotes(rep.follow_up_recommendations || "");
+                setClinicalOutcome(rep.clinical_outcome || "Under Treatment");
+                setSeverity(rep.severity || "");
+                setOnsetDate(rep.disease_onset_date || "");
+                setReportRevision(rep.revision_number || 0);
+                if (rep.probable_exposure_location) {
+                    try {
+                        const exp = typeof rep.probable_exposure_location === "string"
+                            ? JSON.parse(rep.probable_exposure_location)
+                            : rep.probable_exposure_location;
+                        setExposureState(exp?.state || "");
+                        setExposureDistrict(exp?.district || "");
+                        setExposureVerified(Boolean(exp?.verified));
+                    } catch {
+                        // Ignore unparseable exposure payload
+                    }
+                }
+            })
+            .catch(() => {});
+        return () => { active = false; };
+    }, [appointmentUid]);
 
     useEffect(() => {
         const refresh = refreshState.current;
@@ -147,6 +197,47 @@ const DoctorConsultation = () => {
         }
     };
 
+    const buildReportPayload = () => ({
+        chief_complaints: chiefComplaint || undefined,
+        final_diagnosis: diagnosis || undefined,
+        preliminary_diagnosis: preliminaryDiagnosis || undefined,
+        differential_diagnosis: differentialDiagnosis || undefined,
+        clinical_description: clinicalNotes || undefined,
+        prescribed_investigations: investigations || undefined,
+        laboratory_findings: labFindings || undefined,
+        follow_up_recommendations: followUpNotes || undefined,
+        clinical_outcome: clinicalOutcome || "Under Treatment",
+        severity: severity || undefined,
+        disease_onset_date: onsetDate || undefined,
+        probable_exposure_location: exposureVerified && exposureState
+            ? { state: exposureState, district: exposureDistrict || undefined, verified: true }
+            : undefined,
+        change_reason: changeReason || undefined,
+    });
+
+    const handleSaveClinicalReport = async () => {
+        setSavingReport(true);
+        setReportMessage("");
+        try {
+            const updated = await apiClient.put(
+                `/api/v1/appointments/${appointmentUid}/consultation-report`,
+                buildReportPayload()
+            );
+            setReportRevision(updated?.revision_number || reportRevision + 1);
+            setChangeReason("");
+            setReportMessage(
+                updated?.is_finalized
+                    ? "Clinical report revision saved & surveillance updated."
+                    : "Clinical draft saved."
+            );
+        } catch (error) {
+            console.error("Failed to save clinical report:", error);
+            alert(error instanceof Error ? error.message : "Failed to save clinical report.");
+        } finally {
+            setSavingReport(false);
+        }
+    };
+
     const handleCompleteConsultation = async () => {
         try {
             // Save consultation details to localStorage / state for Prescription Builder to pick up
@@ -158,8 +249,8 @@ const DoctorConsultation = () => {
             };
             localStorage.setItem(`consultation_${appointmentUid}`, JSON.stringify(consultationData));
 
-            // Call complete endpoint
-            await apiClient.put(`/api/v1/appointments/${appointmentUid}/complete`);
+            // Call complete endpoint with full structured report payload (non-blocking surveillance trigger)
+            await apiClient.put(`/api/v1/appointments/${appointmentUid}/complete`, buildReportPayload());
             
             // Navigate to prescription builder (we assume it exists and handles persistence)
             navigate(`/doctor/prescription-builder/${appointmentUid}`);
@@ -238,17 +329,120 @@ const DoctorConsultation = () => {
                                     placeholder="Examination notes, vitals..."
                                 ></textarea>
                             </div>
+
+                            <div className="mb-4 border border-slate-200 rounded-xl bg-slate-50/70">
+                                <button
+                                    type="button"
+                                    onClick={() => setShowStructuredDetails(!showStructuredDetails)}
+                                    className="w-full px-4 py-2.5 flex items-center justify-between text-xs font-bold text-slate-700 hover:text-slate-900"
+                                >
+                                    <span>
+                                        Structured Clinical &amp; Outcome Details (Optional — auto-syncs Surveillance)
+                                        {reportRevision > 0 ? ` · Rev ${reportRevision}` : ""}
+                                    </span>
+                                    <span>{showStructuredDetails ? "▲ Hide" : "▼ Expand"}</span>
+                                </button>
+                                {showStructuredDetails && (
+                                    <div className="px-4 pb-4 pt-2 border-t border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                                        <div>
+                                            <label className="block font-semibold text-slate-600 mb-1">Preliminary / Suspected Diagnosis</label>
+                                            <input type="text" value={preliminaryDiagnosis} onChange={(e) => setPreliminaryDiagnosis(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white" placeholder="e.g., Acute febrile illness" />
+                                        </div>
+                                        <div>
+                                            <label className="block font-semibold text-slate-600 mb-1">Differential Diagnosis</label>
+                                            <input type="text" value={differentialDiagnosis} onChange={(e) => setDifferentialDiagnosis(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white" placeholder="e.g., Dengue, Malaria" />
+                                        </div>
+                                        <div>
+                                            <label className="block font-semibold text-slate-600 mb-1">Prescribed Investigations</label>
+                                            <input type="text" value={investigations} onChange={(e) => setInvestigations(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white" placeholder="e.g., RT-PCR panel, CBC" />
+                                        </div>
+                                        <div>
+                                            <label className="block font-semibold text-slate-600 mb-1">Laboratory Findings</label>
+                                            <input type="text" value={labFindings} onChange={(e) => setLabFindings(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white" placeholder="e.g., IgM ELISA positive" />
+                                        </div>
+                                        <div>
+                                            <label className="block font-semibold text-slate-600 mb-1">Clinical Outcome</label>
+                                            <select value={clinicalOutcome} onChange={(e) => setClinicalOutcome(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white">
+                                                <option value="Under Treatment">Under Treatment</option>
+                                                <option value="Hospitalized">Hospitalized</option>
+                                                <option value="ICU">ICU</option>
+                                                <option value="Recovered">Recovered</option>
+                                                <option value="Referred">Referred</option>
+                                                <option value="Deceased">Deceased</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="block font-semibold text-slate-600 mb-1">Documented Severity</label>
+                                            <select value={severity} onChange={(e) => setSeverity(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white">
+                                                <option value="">Not Documented</option>
+                                                <option value="Mild">Mild</option>
+                                                <option value="Moderate">Moderate</option>
+                                                <option value="Severe">Severe</option>
+                                                <option value="Critical">Critical</option>
+                                            </select>
+                                        </div>
+                                        <div>
+                                            <label className="block font-semibold text-slate-600 mb-1">Symptom Onset Date</label>
+                                            <input type="date" value={onsetDate} onChange={(e) => setOnsetDate(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white" />
+                                        </div>
+                                        <div>
+                                            <label className="block font-semibold text-slate-600 mb-1">Follow-up Recommendations</label>
+                                            <input type="text" value={followUpNotes} onChange={(e) => setFollowUpNotes(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white" placeholder="e.g., Review in 48 hours" />
+                                        </div>
+                                        <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 border-t border-slate-200">
+                                            <div>
+                                                <label className="block font-semibold text-slate-600 mb-1">Verified Exposure State</label>
+                                                <input type="text" value={exposureState} onChange={(e) => setExposureState(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white" placeholder="Only if verified" />
+                                            </div>
+                                            <div>
+                                                <label className="block font-semibold text-slate-600 mb-1">Exposure District</label>
+                                                <input type="text" value={exposureDistrict} onChange={(e) => setExposureDistrict(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white" placeholder="Optional" />
+                                            </div>
+                                            <label className="flex items-center gap-2 pt-5 font-semibold text-slate-700 cursor-pointer">
+                                                <input type="checkbox" checked={exposureVerified} onChange={(e) => setExposureVerified(e.target.checked)} />
+                                                Exposure Verified
+                                            </label>
+                                        </div>
+                                        {appointment.status === "Completed" && (
+                                            <div className="md:col-span-2">
+                                                <label className="block font-semibold text-slate-600 mb-1">Correction / Revision Reason</label>
+                                                <input type="text" value={changeReason} onChange={(e) => setChangeReason(e.target.value)} className="w-full border border-slate-300 rounded-lg px-2.5 py-2 bg-white" placeholder="Reason for post-finalization clinical update..." />
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+
+                            {reportMessage && (
+                                <p className="mb-3 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                                    {reportMessage}
+                                </p>
+                            )}
                         </div>
 
                         {hasAccess && <ConsultationDiagnostics key={appointmentUid} appointmentId={appointmentUid} />}
-                        {appointment.status !== "Completed" && <div className="pt-4 border-t border-slate-200 mt-6 flex justify-end">
-                            <button 
-                                onClick={handleCompleteConsultation}
-                                className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition-all"
+                        <div className="pt-4 border-t border-slate-200 mt-6 flex flex-wrap justify-between gap-3 items-center">
+                            <button
+                                type="button"
+                                onClick={handleSaveClinicalReport}
+                                disabled={savingReport}
+                                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold text-xs rounded-xl border border-slate-300 transition-all"
                             >
-                                Complete Consultation & Open Prescription Builder &rarr;
+                                {savingReport
+                                    ? "Saving..."
+                                    : appointment.status === "Completed"
+                                    ? "Save & Reprocess Clinical Correction"
+                                    : "Save Clinical Draft"}
                             </button>
-                        </div>}
+                            {appointment.status !== "Completed" && (
+                                <button 
+                                    onClick={handleCompleteConsultation}
+                                    className="px-6 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl shadow-sm transition-all"
+                                >
+                                    Complete Consultation & Open Prescription Builder &rarr;
+                                </button>
+                            )}
+                        </div>
                     </div>
                 </div>
 

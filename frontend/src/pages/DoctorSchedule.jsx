@@ -27,11 +27,36 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     const [message, setMessage] = useState(null);
+    const [choices, setChoices] = useState(null);
+    const [scope, setScope] = useState(null);
+    const [loadFailed, setLoadFailed] = useState(false);
+    const clinicianQuery = doctorId ? `doctor_id=${doctorId}` : "";
+    const branchQuery = scope && scope !== "independent" ? `&branch_id=${scope}` : "";
+
+    useEffect(() => {
+        const controller = new AbortController();
+        apiClient.get(`/api/v1/doctor-schedule/scopes?${clinicianQuery}`, { signal: controller.signal })
+            .then(result => {
+                if (controller.signal.aborted) return;
+                setChoices(result);
+                setScope(result.independent ? "independent" : String(result.branches[0].id));
+            })
+            .catch(error => {
+                if (!controller.signal.aborted) {
+                    setMessage({ type: "error", text: error.message || "Could not load schedule locations." });
+                    setLoadFailed(true);
+                    setIsLoading(false);
+                }
+            });
+        return () => controller.abort();
+    }, [clinicianQuery]);
 
     const fetchSchedule = useCallback(async (signal) => {
+        if (!scope) return;
         setIsLoading(true);
+        setLoadFailed(false);
         try {
-            const data = await apiClient.get(`/api/v1/doctor-schedule/availability${doctorId ? `?doctor_id=${doctorId}` : ''}`, { signal });
+            const data = await apiClient.get(`/api/v1/doctor-schedule/availability?${clinicianQuery}${branchQuery}`, { signal });
             if (signal.aborted) return;
             setSlotDuration(data.slot_duration_minutes || 30);
             
@@ -41,16 +66,19 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
             });
             setWeeklySchedule(newSchedule);
         } catch (error) {
-            if (!signal.aborted) console.error("Failed to load schedule", error);
+            if (!signal.aborted) {
+                setMessage({ type: "error", text: error.message || "Could not load this schedule." });
+                setLoadFailed(true);
+            }
         } finally {
             if (!signal.aborted) setIsLoading(false);
         }
-    }, [doctorId]);
+    }, [scope, clinicianQuery, branchQuery]);
 
     const fetchSlots = useCallback(async (dateStr, signal) => {
         setIsLoadingSlots(true);
         try {
-            const data = await apiClient.get(`/api/v1/appointments/slots?doctor_id=${doctorId}&date=${dateStr}`, { signal });
+            const data = await apiClient.get(`/api/v1/appointments/slots?doctor_id=${doctorId}&date=${dateStr}${branchQuery}${scope === "independent" ? "&scope=independent" : ""}`, { signal });
             if (!signal.aborted) setDailySlots(data || []);
         } catch (error) {
             if (signal.aborted) return;
@@ -59,15 +87,15 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
         } finally {
             if (!signal.aborted) setIsLoadingSlots(false);
         }
-    }, [doctorId]);
+    }, [doctorId, branchQuery, scope]);
 
     useEffect(() => {
-        if (activeTab === 'daily' && doctorId) {
+        if (activeTab === 'daily' && doctorId && scope) {
             const controller = new AbortController();
             fetchSlots(selectedDate, controller.signal);
             return () => controller.abort();
         }
-    }, [activeTab, selectedDate, doctorId, fetchSlots]);
+    }, [activeTab, selectedDate, doctorId, scope, fetchSlots]);
 
     const fetchExceptions = useCallback(async (signal) => {
         try {
@@ -81,32 +109,37 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
     useEffect(() => {
         const controller = new AbortController();
         fetchSchedule(controller.signal);
+        return () => controller.abort();
+    }, [fetchSchedule]);
+
+    useEffect(() => {
+        if (activeTab !== "exceptions") return;
+        const controller = new AbortController();
         fetchExceptions(controller.signal);
         return () => controller.abort();
-    }, [fetchSchedule, fetchExceptions]);
+    }, [activeTab, fetchExceptions]);
 
     const handleSaveWeekly = async () => {
         setIsSaving(true);
         setMessage(null);
         try {
             const payload = {
-                slot_duration_minutes: parseInt(slotDuration),
+                slot_duration_minutes: Number(slotDuration),
+                branch_id: scope === "independent" ? null : Number(scope),
                 availability: []
             };
             
             Object.keys(weeklySchedule).forEach(dayIdx => {
                 weeklySchedule[dayIdx].forEach(period => {
-                    if (period.start && period.end) {
-                        payload.availability.push({
+                    payload.availability.push({
                             day_of_week: parseInt(dayIdx),
                             start_time: period.start,
                             end_time: period.end
-                        });
-                    }
+                    });
                 });
             });
             
-            await apiClient.put('/api/v1/doctor-schedule/availability', payload);
+            await apiClient.put('/api/v1/doctor-schedule/availability', payload, { redirectOnUnauthorized: false });
             setMessage({ type: 'success', text: 'Weekly schedule saved successfully!' });
             setTimeout(() => setMessage(null), 3000);
         } catch (error) {
@@ -152,11 +185,11 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
                 end_time: excForm.type === 'Partial' ? excForm.end : null
             });
             setExcForm({ date: '', type: 'Leave', start: '', end: '' });
-            fetchExceptions();
+            await fetchExceptions();
             setMessage({ type: 'success', text: 'Date override added!' });
             setTimeout(() => setMessage(null), 3000);
         } catch (error) {
-            alert(error.message || "Failed to add override.");
+            setMessage({ type: "error", text: error.message || "Failed to save the date override." });
         } finally {
             setIsSaving(false);
         }
@@ -164,35 +197,56 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
 
     const handleDeleteException = async (id) => {
         if (!window.confirm("Are you sure you want to remove this override?")) return;
+        setIsSaving(true);
+        setMessage(null);
         try {
             await apiClient.delete(`/api/v1/doctor-schedule/exceptions/${id}`);
-            fetchExceptions();
-        } catch {
-            alert("Failed to delete.");
+            await fetchExceptions();
+            setMessage({ type: "success", text: "Date override removed." });
+        } catch (error) {
+            setMessage({ type: "error", text: error.message || "Failed to delete the date override." });
+        } finally {
+            setIsSaving(false);
         }
     };
 
     return (
-        <div className="flex h-screen bg-slate-50 font-sans">
+        <div className={`flex h-screen bg-slate-50 font-sans ${isReadOnly ? "" : "pt-16 lg:pt-0"}`}>
             {!isReadOnly && <DoctorSidebar currentPage="schedule" />}
             
             <div className="flex-1 flex flex-col overflow-y-auto min-w-0">
-                <header className="bg-white border-b px-8 py-5 flex justify-between items-center shadow-sm z-10">
+                <header className="bg-white border-b px-4 sm:px-8 py-5 shadow-sm">
                     <div>
                         <div className="flex items-center gap-3"><h1 className="text-2xl font-bold text-slate-800">{isReadOnly ? "Doctor Availability" : "My Availability"}</h1>{isReadOnly && <span className="px-3 py-1 bg-amber-100 text-amber-800 text-xs font-bold rounded-full uppercase tracking-wider">View Only</span>}</div>
                         <p className="text-slate-500 text-sm mt-1">{isReadOnly ? "Viewing doctor schedule." : "Configure your weekly schedule and date-specific leaves."}</p>
                     </div>
                 </header>
 
-                <main className="flex-1 overflow-y-auto p-8 max-w-6xl">
+                <main className="flex-1 overflow-y-auto p-4 sm:p-8 max-w-6xl">
                     
                     {message && (
-                        <div className={`mb-6 p-4 rounded-xl border ${message.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'}`}>
+                        <div role={message.type === "error" ? "alert" : "status"} className={`mb-6 p-4 rounded-xl border ${message.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'}`}>
                             {message.text}
                         </div>
                     )}
 
-                    <div className="flex space-x-1 mb-6 bg-white p-1 rounded-xl shadow-sm inline-flex">
+                    {choices && activeTab !== "exceptions" && (
+                        <div className="mb-4 flex flex-col gap-2 text-sm font-semibold">
+                            <label htmlFor="clinician-schedule-location">Schedule location</label>
+                            <select id="clinician-schedule-location" className="max-w-full rounded-lg border border-slate-300 bg-white p-2"
+                                value={scope || ""} disabled={isLoading || isSaving}
+                                onChange={event => {
+                                    if (event.target.value === scope) return;
+                                    setMessage(null);
+                                    setIsLoading(true);
+                                    setScope(event.target.value);
+                                }}>
+                                {choices.independent && <option value="independent">Independent practice</option>}
+                                {choices.branches.map(branch => <option key={branch.id} value={branch.id}>{branch.hospital} / {branch.name}</option>)}
+                            </select>
+                        </div>
+                    )}
+                    <div className="flex flex-wrap gap-1 mb-6 bg-white p-1 rounded-xl shadow-sm">
                         <button
                             onClick={() => setActiveTab('weekly')}
                             className={`px-6 py-2.5 rounded-lg font-medium transition-colors ${
@@ -223,16 +277,16 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
 
                     {isLoading ? (
                         <div className="text-center py-12 text-slate-500 font-medium">Loading schedule...</div>
-                    ) : activeTab === 'weekly' ? (
+                    ) : loadFailed && activeTab === 'weekly' ? null : activeTab === 'weekly' ? (
                         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-6 animate-fade-in">
-                            <div className="flex justify-between items-center mb-6 pb-6 border-b border-slate-100">
+                            <div className="flex flex-wrap justify-between items-center gap-3 mb-6 pb-6 border-b border-slate-100">
                                 <div>
                                     <h2 className="text-lg font-bold text-slate-800">Standard Weekly Schedule</h2>
                                     <p className="text-sm text-slate-500">Define your regular working hours.</p>
                                 </div>
                                 <div className="flex items-center gap-3">
-                                    <label className="text-sm font-bold text-slate-700">Slot Duration:</label>
-                                    <select disabled={isReadOnly}
+                                    <label htmlFor="schedule-slot-duration" className="text-sm font-bold text-slate-700">Slot duration</label>
+                                    <select id="schedule-slot-duration" disabled={isReadOnly || isSaving}
                                         value={slotDuration} 
                                         onChange={(e) => setSlotDuration(e.target.value)}
                                         className="border border-slate-200 rounded-lg px-3 py-2 text-sm font-medium focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none"
@@ -252,7 +306,7 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
                                     const isAvailable = periods.length > 0;
 
                                     return (
-                                        <div key={day} className={`flex items-start gap-4 p-4 rounded-xl border ${isAvailable ? 'bg-blue-50/30 border-blue-100' : 'bg-slate-50 border-slate-100'}`}>
+                                        <div key={day} role="group" aria-label={day} className={`flex flex-col sm:flex-row items-start gap-4 p-4 rounded-xl border ${isAvailable ? 'bg-blue-50/30 border-blue-100' : 'bg-slate-50 border-slate-100'}`}>
                                             <div className="w-32 pt-2">
                                                 <div className="flex items-center gap-2">
                                                     <div className={`w-3 h-3 rounded-full ${isAvailable ? 'bg-emerald-500' : 'bg-slate-300'}`}></div>
@@ -262,24 +316,26 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
                                             
                                             <div className="flex-1 space-y-3">
                                                 {periods.map((period, pIdx) => (
-                                                    <div key={pIdx} className="flex items-center gap-3">
+                                                    <div key={pIdx} className="flex flex-wrap items-center gap-2">
                                                         <input 
-                                                            type="time" disabled={isReadOnly}
+                                                            type="time" aria-label={`Start time ${pIdx + 1}`} disabled={isReadOnly || isSaving}
                                                             value={period.start}
                                                             onChange={(e) => updatePeriod(idx, pIdx, 'start', e.target.value)}
                                                             className="border border-slate-200 rounded-lg px-3 py-2 text-sm font-medium"
                                                         />
                                                         <span className="text-slate-400">to</span>
                                                         <input 
-                                                            type="time" disabled={isReadOnly}
+                                                            type="time" aria-label={`End time ${pIdx + 1}`} disabled={isReadOnly || isSaving}
                                                             value={period.end}
                                                             onChange={(e) => updatePeriod(idx, pIdx, 'end', e.target.value)}
                                                             className="border border-slate-200 rounded-lg px-3 py-2 text-sm font-medium"
                                                         />
                                                         {!isReadOnly && <button 
                                                             onClick={() => removePeriod(idx, pIdx)}
+                                                            disabled={isSaving}
                                                             className="p-2 text-slate-400 hover:text-red-500 transition-colors"
                                                             title="Remove Period"
+                                                            aria-label={`Remove Period ${pIdx + 1} on ${day}`}
                                                         >
                                                             ✕
                                                         </button>}
@@ -291,6 +347,7 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
                                                 {!isReadOnly && <div>
                                                     <button 
                                                         onClick={() => addPeriod(idx)}
+                                                        disabled={isSaving}
                                                         className="text-sm font-bold text-blue-600 hover:text-blue-800 hover:underline flex items-center gap-1"
                                                     >
                                                         + Add Period
@@ -416,9 +473,10 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
                                 </div></>}
                             </div>
 
-                            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-x-auto">
                                 <div className="px-6 py-5 border-b border-slate-100 bg-slate-50/50">
                                     <h2 className="text-lg font-bold text-slate-800">Current Overrides</h2>
+                                    <p className="text-sm text-slate-600">Date overrides apply to all of this clinician’s locations.</p>
                                 </div>
                                 <table className="w-full text-left">
                                     <thead>
@@ -436,14 +494,14 @@ const DoctorSchedule = ({ doctorId = null, isReadOnly = false }) => {
                                             </tr>
                                         ) : exceptions.map(exc => (
                                             <tr key={exc.id} className="hover:bg-slate-50 transition-colors">
-                                                <td className="px-6 py-4 font-bold text-slate-800">{new Date(exc.exception_date).toLocaleDateString()}</td>
+                                                <td className="px-6 py-4 font-bold text-slate-800">{exc.is_recurring ? exc.recurrence_pattern.replaceAll("_", " ").toLowerCase() : exc.exception_date}</td>
                                                 <td className="px-6 py-4">
                                                     <span className={`px-3 py-1 rounded-full text-xs font-bold ${exc.exception_type === 'Leave' ? 'bg-red-100 text-red-700' : 'bg-blue-100 text-blue-700'}`}>
                                                         {exc.exception_type}
                                                     </span>
                                                 </td>
                                                 <td className="px-6 py-4 text-sm text-slate-600 font-medium">
-                                                    {exc.exception_type === 'Leave' ? 'Unavailable' : `${exc.start_time} - ${exc.end_time}`}
+                                                    {exc.exception_type !== 'Partial' ? 'Unavailable' : `${exc.start_time} - ${exc.end_time}`}
                                                 </td>
                                                 {!isReadOnly && <td className="px-6 py-4 text-right">
                                                     <button 

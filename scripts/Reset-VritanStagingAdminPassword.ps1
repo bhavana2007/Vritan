@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][ValidatePattern('^[^\s@]+@[^\s@]+$')][string]$AdminEmail,
     [string]$Sandbox = 'E:\Vritan-Manual-Test-20261126-214845',
-    [ValidateRange(1024,65535)][int]$BackendPort = 8000
+    [ValidateRange(1024,65535)][int]$BackendPort = 8000,
+    [switch]$UseDialog
 )
 
 $ErrorActionPreference = 'Stop'
@@ -56,10 +57,55 @@ function Assert-StagingListener {
     }
 }
 
-Write-Host "Reset staging Super Admin password for $AdminEmail"
 Assert-StagingListener
-$password = Read-Host 'New password' -AsSecureString
-$confirmation = Read-Host 'Confirm new password' -AsSecureString
+if ($UseDialog) {
+    Add-Type -AssemblyName PresentationFramework
+    $window = [Windows.Markup.XamlReader]::Parse(@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="VRITAN - Reset staging admin password" SizeToContent="Height" Width="490"
+        WindowStartupLocation="CenterScreen" ResizeMode="NoResize" Topmost="True" FontSize="15">
+    <StackPanel Margin="26">
+        <TextBlock FontSize="21" FontWeight="SemiBold" Text="Reset staging admin password"/>
+        <TextBlock Name="Account" Margin="0,6,0,18" TextWrapping="Wrap"/>
+        <TextBlock Text="New password (8 to 128 characters)"/>
+        <PasswordBox Name="First" Padding="6" Margin="0,5,0,14"/>
+        <TextBlock Text="Confirm new password"/>
+        <PasswordBox Name="Second" Padding="6" Margin="0,5,0,14"/>
+        <TextBlock TextWrapping="Wrap" Text="This signs out previous sessions for this staging account. Wait for the login check before signing in."/>
+        <TextBlock Name="Warning" TextWrapping="Wrap" Foreground="Firebrick" Margin="0,8,0,8"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button IsCancel="True" Padding="14,7" Margin="0,0,10,0">Cancel</Button>
+            <Button Name="Submit" IsDefault="True" Padding="14,7" Background="#096647" Foreground="White">Reset password</Button>
+        </StackPanel>
+    </StackPanel>
+</Window>
+'@)
+    $window.FindName('Account').Text = $AdminEmail
+    $first = $window.FindName('First')
+    $second = $window.FindName('Second')
+    $window.FindName('Submit').Add_Click({
+        if ($first.SecurePassword.Length -lt 8 -or $first.SecurePassword.Length -gt 128) {
+            $window.FindName('Warning').Text = 'Use 8 to 128 characters.'
+        } elseif ($first.SecurePassword.Length -ne $second.SecurePassword.Length) {
+            $window.FindName('Warning').Text = 'Enter the same password in both fields.'
+        } else {
+            $window.DialogResult = $true
+        }
+    })
+    $window.Add_ContentRendered({ $null = $first.Focus() })
+    try {
+        if ($window.ShowDialog() -ne $true) { throw 'Recovery cancelled.' }
+        $password = $first.SecurePassword
+        $confirmation = $second.SecurePassword
+    } finally {
+        $first.Clear()
+        $second.Clear()
+    }
+} else {
+    Write-Host "Reset staging Super Admin password for $AdminEmail"
+    $password = Read-Host 'New password' -AsSecureString
+    $confirmation = Read-Host 'Confirm new password' -AsSecureString
+}
 $passwordPtr = [IntPtr]::Zero
 $confirmationPtr = [IntPtr]::Zero
 $payloadBytes = $null

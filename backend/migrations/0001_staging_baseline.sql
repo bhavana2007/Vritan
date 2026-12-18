@@ -2,7 +2,7 @@ CREATE TABLE IF NOT EXISTS admins (
 	id INTEGER NOT NULL AUTO_INCREMENT, 
 	email VARCHAR(100) NOT NULL, 
 	password VARCHAR(255) NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	is_active BOOL NOT NULL, 
 	PRIMARY KEY (id)
 )ENGINE=InnoDB CHARSET=utf8mb4;
@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS laboratories (
 	is_active BOOL, 
 	verification_status VARCHAR(50) NOT NULL, 
 	verification_document_url VARCHAR(255), 
-	created_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id)
 )ENGINE=InnoDB CHARSET=utf8mb4;
 
@@ -88,7 +88,7 @@ CREATE TABLE IF NOT EXISTS doctors (
 	email_notifications BOOL NOT NULL, 
 	prescription_alerts BOOL NOT NULL, 
 	profile_visibility VARCHAR(50) NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (user_id), 
 	FOREIGN KEY(user_id) REFERENCES users (id)
 )ENGINE=InnoDB CHARSET=utf8mb4;
@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS email_verification_tokens (
 	email VARCHAR(255) NOT NULL, 
 	expires_at DATETIME NOT NULL, 
 	is_used BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	attempt_count INTEGER NOT NULL, 
 	token_type VARCHAR(50) NOT NULL, 
 	PRIMARY KEY (id), 
@@ -133,7 +133,7 @@ CREATE TABLE IF NOT EXISTS government_authorities (
 	is_active BOOL, 
 	is_verified BOOL, 
 	verification_status VARCHAR(50) NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id), 
 	UNIQUE (user_id), 
 	FOREIGN KEY(user_id) REFERENCES users (id)
@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS lab_technicians (
 	phone VARCHAR(20), 
 	profile_image_url VARCHAR(255), 
 	is_active BOOL, 
-	created_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id), 
 	UNIQUE (user_id), 
 	FOREIGN KEY(user_id) REFERENCES users (id), 
@@ -170,8 +170,8 @@ CREATE TABLE IF NOT EXISTS notification_preferences (
 	quiet_hours_start VARCHAR(5), 
 	quiet_hours_end VARCHAR(5), 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -202,8 +202,8 @@ CREATE TABLE IF NOT EXISTS notifications (
 	channels_supported JSON NOT NULL, 
 	read_at DATETIME, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -262,8 +262,8 @@ CREATE TABLE IF NOT EXISTS organizations (
 	subscription_plan VARCHAR(100), 
 	is_active BOOL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -317,7 +317,7 @@ CREATE TABLE IF NOT EXISTS patients (
 	aadhaar_number VARCHAR(50), 
 	insurance_provider VARCHAR(100), 
 	insurance_policy_number VARCHAR(100), 
-	created_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(user_id) REFERENCES users (id)
 )ENGINE=InnoDB CHARSET=utf8mb4;
@@ -358,8 +358,8 @@ CREATE TABLE IF NOT EXISTS pharmacies (
 	store_image_url VARCHAR(255), 
 	is_active BOOL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -376,7 +376,7 @@ CREATE TABLE IF NOT EXISTS access_requests (
 	patient_id INTEGER NOT NULL, 
 	doctor_id INTEGER NOT NULL, 
 	status VARCHAR(20) NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	expires_at DATETIME, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(patient_id) REFERENCES patients (id), 
@@ -390,8 +390,8 @@ CREATE TABLE IF NOT EXISTS ai_analysis_caches (
 	structured_data TEXT NOT NULL, 
 	expires_at DATETIME, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -416,8 +416,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 	ip_address VARCHAR(50), 
 	hash VARCHAR(255), 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -458,8 +458,8 @@ CREATE TABLE IF NOT EXISTS branches (
 	rejection_reason TEXT, 
 	correction_requested_at DATETIME, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -482,8 +482,8 @@ CREATE TABLE IF NOT EXISTS doctor_availability_exceptions (
 	is_recurring BOOL NOT NULL, 
 	recurrence_pattern VARCHAR(100), 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -502,8 +502,8 @@ CREATE TABLE IF NOT EXISTS hospital_documents (
 	document_url VARCHAR(255) NOT NULL, 
 	status VARCHAR(50), 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -523,8 +523,8 @@ CREATE TABLE IF NOT EXISTS hospital_verification_histories (
 	admin_notes TEXT, 
 	updated_by_admin_id INTEGER, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -542,7 +542,7 @@ CREATE TABLE IF NOT EXISTS medical_records (
 	record_type VARCHAR(20) NOT NULL, 
 	file_url VARCHAR(255) NOT NULL, 
 	original_filename VARCHAR(255) NOT NULL, 
-	uploaded_at DATETIME DEFAULT now(), 
+	uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	uploaded_by INTEGER NOT NULL, 
 	notes TEXT, 
 	extracted_text TEXT, 
@@ -580,8 +580,8 @@ CREATE TABLE IF NOT EXISTS organization_labs (
 	organization_id INTEGER NOT NULL, 
 	laboratory_id INTEGER NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -599,8 +599,8 @@ CREATE TABLE IF NOT EXISTS organization_pharmacies (
 	organization_id INTEGER NOT NULL, 
 	pharmacy_id INTEGER NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -621,8 +621,8 @@ CREATE TABLE IF NOT EXISTS organization_settings (
 	appointment_slot_duration INTEGER, 
 	features JSON, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -646,8 +646,8 @@ CREATE TABLE IF NOT EXISTS pharmacy_inventory_batches (
 	received_quantity INTEGER NOT NULL, 
 	quantity_on_hand INTEGER NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -683,8 +683,8 @@ CREATE TABLE IF NOT EXISTS prescriptions (
 	vitals_height FLOAT, 
 	vitals_weight FLOAT, 
 	vitals_bmi FLOAT, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	created_by INTEGER NOT NULL, 
 	updated_by INTEGER, 
 	deleted_at DATETIME, 
@@ -707,8 +707,8 @@ CREATE TABLE IF NOT EXISTS appointment_slots (
 	end_time VARCHAR(5) NOT NULL, 
 	status VARCHAR(20) NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -728,14 +728,14 @@ CREATE TABLE IF NOT EXISTS branch_documents (
 	file_path VARCHAR(255) NOT NULL, 
 	original_filename VARCHAR(255) NOT NULL, 
 	uploaded_by INTEGER NOT NULL, 
-	uploaded_at DATETIME DEFAULT now(), 
+	uploaded_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	verification_status VARCHAR(50), 
 	verified_by INTEGER, 
 	verified_at DATETIME, 
 	rejection_reason TEXT, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -755,7 +755,7 @@ CREATE TABLE IF NOT EXISTS branch_laboratory_affiliations (
 	laboratory_id INTEGER NOT NULL, 
 	status VARCHAR(16) NOT NULL, 
 	updated_by INTEGER NOT NULL, 
-	updated_at DATETIME NOT NULL DEFAULT now(), 
+	updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id), 
 	CONSTRAINT uq_branch_laboratory UNIQUE (branch_id, laboratory_id), 
 	FOREIGN KEY(branch_id) REFERENCES branches (id), 
@@ -771,8 +771,8 @@ CREATE TABLE IF NOT EXISTS departments (
 	description TEXT, 
 	is_active BOOL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -793,8 +793,8 @@ CREATE TABLE IF NOT EXISTS doctor_availabilities (
 	end_time VARCHAR(5) NOT NULL, 
 	slot_duration_minutes INTEGER, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -815,8 +815,8 @@ CREATE TABLE IF NOT EXISTS organization_memberships (
 	`role` VARCHAR(50) NOT NULL, 
 	status VARCHAR(50) NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -835,7 +835,7 @@ CREATE TABLE IF NOT EXISTS prescription_activities (
 	prescription_id INTEGER NOT NULL, 
 	activity_type VARCHAR(50) NOT NULL, 
 	description TEXT NOT NULL, 
-	timestamp DATETIME DEFAULT now(), 
+	timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	actor_id INTEGER NOT NULL, 
 	actor_role VARCHAR(50) NOT NULL, 
 	actor_name VARCHAR(100) NOT NULL, 
@@ -850,7 +850,7 @@ CREATE TABLE IF NOT EXISTS prescription_audit_logs (
 	field_name VARCHAR(100) NOT NULL, 
 	old_value TEXT, 
 	new_value TEXT, 
-	timestamp DATETIME DEFAULT now(), 
+	timestamp DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	editor_id INTEGER NOT NULL, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(prescription_id) REFERENCES prescriptions (id) ON DELETE CASCADE, 
@@ -880,7 +880,7 @@ CREATE TABLE IF NOT EXISTS prescription_verifications (
 	verification_id VARCHAR(100) NOT NULL, 
 	token_hash VARCHAR(255), 
 	status VARCHAR(50) NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	expires_at DATETIME, 
 	revoked_at DATETIME, 
 	created_by INTEGER NOT NULL, 
@@ -895,7 +895,7 @@ CREATE TABLE IF NOT EXISTS appointment_slot_locks (
 	id INTEGER NOT NULL AUTO_INCREMENT, 
 	slot_id INTEGER NOT NULL, 
 	patient_id INTEGER NOT NULL, 
-	locked_at DATETIME NOT NULL DEFAULT now(), 
+	locked_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, 
 	expires_at DATETIME NOT NULL, 
 	PRIMARY KEY (id), 
 	UNIQUE (slot_id), 
@@ -923,8 +923,8 @@ CREATE TABLE IF NOT EXISTS appointments (
 	status VARCHAR(50) NOT NULL, 
 	completed_at DATETIME, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -948,8 +948,8 @@ CREATE TABLE IF NOT EXISTS branch_doctor_affiliations (
 	employment_type VARCHAR(50), 
 	status VARCHAR(50), 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -977,8 +977,8 @@ CREATE TABLE IF NOT EXISTS doctor_profiles (
 	advance_booking_window_days INTEGER NOT NULL, 
 	cancellation_notice_hours INTEGER NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1004,8 +1004,8 @@ CREATE TABLE IF NOT EXISTS doctor_transfer_requests (
 	requested_by_id INTEGER NOT NULL, 
 	expires_at DATETIME NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1034,8 +1034,8 @@ CREATE TABLE IF NOT EXISTS organization_employee_assignments (
 	status VARCHAR(50), 
 	custom_permissions JSON, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1066,8 +1066,8 @@ CREATE TABLE IF NOT EXISTS organization_invitations (
 	accepted_by_id INTEGER, 
 	custom_permissions JSON, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1089,7 +1089,7 @@ CREATE TABLE IF NOT EXISTS appointment_histories (
 	status VARCHAR(50) NOT NULL, 
 	notes TEXT, 
 	changed_by INTEGER NOT NULL, 
-	changed_at DATETIME DEFAULT now(), 
+	changed_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(appointment_id) REFERENCES appointments (id), 
 	FOREIGN KEY(changed_by) REFERENCES users (id)
@@ -1102,8 +1102,8 @@ CREATE TABLE IF NOT EXISTS follow_ups (
 	notes TEXT, 
 	status VARCHAR(50) NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1125,8 +1125,8 @@ CREATE TABLE IF NOT EXISTS lab_orders (
 	priority VARCHAR(50) NOT NULL, 
 	notes TEXT, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1146,10 +1146,10 @@ CREATE TABLE IF NOT EXISTS medical_timeline_events (
 	appointment_id INTEGER, 
 	event_type VARCHAR(100) NOT NULL, 
 	event_data TEXT, 
-	event_date DATETIME DEFAULT now(), 
+	event_date DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1176,8 +1176,8 @@ CREATE TABLE IF NOT EXISTS pharmacy_orders (
 	notes TEXT, 
 	dispensed_at DATETIME, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1218,8 +1218,8 @@ CREATE TABLE IF NOT EXISTS lab_order_items (
 	test_name VARCHAR(255) NOT NULL, 
 	status VARCHAR(50) NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1244,8 +1244,8 @@ CREATE TABLE IF NOT EXISTS pharmacy_order_items (
 	instructions TEXT, 
 	availability_status VARCHAR(50) NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1278,8 +1278,8 @@ CREATE TABLE IF NOT EXISTS result_verifications (
 	comments TEXT, 
 	status VARCHAR(50) NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1301,8 +1301,8 @@ CREATE TABLE IF NOT EXISTS sample_collections (
 	barcode VARCHAR(100), 
 	status VARCHAR(50) NOT NULL, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1326,7 +1326,7 @@ CREATE TABLE IF NOT EXISTS diagnostic_result_versions (
 	change_reason VARCHAR(500), 
 	updated_by INTEGER NOT NULL, 
 	reviewed_by INTEGER, 
-	created_at DATETIME NOT NULL DEFAULT now(), 
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, 
 	finalized_at DATETIME, 
 	PRIMARY KEY (id), 
 	CONSTRAINT uq_diagnostic_result_version UNIQUE (order_id, version), 
@@ -1346,8 +1346,8 @@ CREATE TABLE IF NOT EXISTS lab_results (
 	flag VARCHAR(50), 
 	remarks TEXT, 
 	is_deleted BOOL NOT NULL, 
-	created_at DATETIME DEFAULT now(), 
-	updated_at DATETIME DEFAULT now(), 
+	created_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
+	updated_at DATETIME DEFAULT CURRENT_TIMESTAMP, 
 	deleted_at DATETIME, 
 	created_by INTEGER, 
 	updated_by INTEGER, 
@@ -1367,244 +1367,244 @@ CREATE TABLE IF NOT EXISTS pharmacy_dispense_receipts (
 	quantities JSON NOT NULL, 
 	batch_allocations JSON NOT NULL, 
 	order_status VARCHAR(50) NOT NULL, 
-	created_at DATETIME NOT NULL DEFAULT now(), 
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id), 
 	CONSTRAINT uq_pharmacy_dispense_request UNIQUE (order_id, request_id), 
 	FOREIGN KEY(order_id) REFERENCES pharmacy_prescription_orders (order_id), 
 	FOREIGN KEY(actor_id) REFERENCES users (id)
 )ENGINE=InnoDB CHARSET=utf8mb4;
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_admins_email ON admins (email);
+CREATE UNIQUE INDEX ix_admins_email ON admins (email);
 
-CREATE INDEX IF NOT EXISTS ix_admins_id ON admins (id);
+CREATE INDEX ix_admins_id ON admins (id);
 
-CREATE INDEX IF NOT EXISTS ix_laboratories_id ON laboratories (id);
+CREATE INDEX ix_laboratories_id ON laboratories (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_laboratories_license_number ON laboratories (license_number);
+CREATE UNIQUE INDEX ix_laboratories_license_number ON laboratories (license_number);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_laboratories_vritan_id ON laboratories (vritan_id);
+CREATE UNIQUE INDEX ix_laboratories_vritan_id ON laboratories (vritan_id);
 
-CREATE INDEX IF NOT EXISTS ix_medicines_master_id ON medicines_master (id);
+CREATE INDEX ix_medicines_master_id ON medicines_master (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_medicines_master_name ON medicines_master (name);
+CREATE UNIQUE INDEX ix_medicines_master_name ON medicines_master (name);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_users_firebase_uid ON users (firebase_uid);
+CREATE UNIQUE INDEX ix_users_firebase_uid ON users (firebase_uid);
 
-CREATE INDEX IF NOT EXISTS ix_users_id ON users (id);
+CREATE INDEX ix_users_id ON users (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_users_phone_number ON users (phone_number);
+CREATE UNIQUE INDEX ix_users_phone_number ON users (phone_number);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_users_vritan_id ON users (vritan_id);
+CREATE UNIQUE INDEX ix_users_vritan_id ON users (vritan_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_doctors_email ON doctors (email);
+CREATE UNIQUE INDEX ix_doctors_email ON doctors (email);
 
-CREATE INDEX IF NOT EXISTS ix_doctors_hospital_vritan_id ON doctors (hospital_vritan_id);
+CREATE INDEX ix_doctors_hospital_vritan_id ON doctors (hospital_vritan_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_doctors_medical_license_number ON doctors (medical_license_number);
+CREATE UNIQUE INDEX ix_doctors_medical_license_number ON doctors (medical_license_number);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_doctors_phone ON doctors (phone);
+CREATE UNIQUE INDEX ix_doctors_phone ON doctors (phone);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_doctors_vritan_id ON doctors (vritan_id);
+CREATE UNIQUE INDEX ix_doctors_vritan_id ON doctors (vritan_id);
 
-CREATE INDEX IF NOT EXISTS ix_email_verification_tokens_id ON email_verification_tokens (id);
+CREATE INDEX ix_email_verification_tokens_id ON email_verification_tokens (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_email_verification_tokens_token ON email_verification_tokens (token);
+CREATE UNIQUE INDEX ix_email_verification_tokens_token ON email_verification_tokens (token);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_government_authorities_authority_uid ON government_authorities (authority_uid);
+CREATE UNIQUE INDEX ix_government_authorities_authority_uid ON government_authorities (authority_uid);
 
-CREATE INDEX IF NOT EXISTS ix_government_authorities_id ON government_authorities (id);
+CREATE INDEX ix_government_authorities_id ON government_authorities (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_government_authorities_official_email ON government_authorities (official_email);
+CREATE UNIQUE INDEX ix_government_authorities_official_email ON government_authorities (official_email);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_government_authorities_vritan_id ON government_authorities (vritan_id);
+CREATE UNIQUE INDEX ix_government_authorities_vritan_id ON government_authorities (vritan_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_lab_technicians_email ON lab_technicians (email);
+CREATE UNIQUE INDEX ix_lab_technicians_email ON lab_technicians (email);
 
-CREATE INDEX IF NOT EXISTS ix_lab_technicians_id ON lab_technicians (id);
+CREATE INDEX ix_lab_technicians_id ON lab_technicians (id);
 
-CREATE INDEX IF NOT EXISTS ix_notification_preferences_id ON notification_preferences (id);
+CREATE INDEX ix_notification_preferences_id ON notification_preferences (id);
 
-CREATE INDEX IF NOT EXISTS ix_notifications_id ON notifications (id);
+CREATE INDEX ix_notifications_id ON notifications (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_notifications_notification_uid ON notifications (notification_uid);
+CREATE UNIQUE INDEX ix_notifications_notification_uid ON notifications (notification_uid);
 
-CREATE INDEX IF NOT EXISTS ix_notifications_recipient_user_id ON notifications (recipient_user_id);
+CREATE INDEX ix_notifications_recipient_user_id ON notifications (recipient_user_id);
 
-CREATE INDEX IF NOT EXISTS ix_notifications_user_id ON notifications (user_id);
+CREATE INDEX ix_notifications_user_id ON notifications (user_id);
 
-CREATE INDEX IF NOT EXISTS ix_organizations_id ON organizations (id);
+CREATE INDEX ix_organizations_id ON organizations (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_organizations_organization_uid ON organizations (organization_uid);
+CREATE UNIQUE INDEX ix_organizations_organization_uid ON organizations (organization_uid);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_organizations_vritan_id ON organizations (vritan_id);
+CREATE UNIQUE INDEX ix_organizations_vritan_id ON organizations (vritan_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_patients_firebase_uid ON patients (firebase_uid);
+CREATE UNIQUE INDEX ix_patients_firebase_uid ON patients (firebase_uid);
 
-CREATE INDEX IF NOT EXISTS ix_patients_id ON patients (id);
+CREATE INDEX ix_patients_id ON patients (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_patients_mobile ON patients (mobile);
+CREATE UNIQUE INDEX ix_patients_mobile ON patients (mobile);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_patients_patient_uid ON patients (patient_uid);
+CREATE UNIQUE INDEX ix_patients_patient_uid ON patients (patient_uid);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_pharmacies_drug_license_number ON pharmacies (drug_license_number);
+CREATE UNIQUE INDEX ix_pharmacies_drug_license_number ON pharmacies (drug_license_number);
 
-CREATE INDEX IF NOT EXISTS ix_pharmacies_id ON pharmacies (id);
+CREATE INDEX ix_pharmacies_id ON pharmacies (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_pharmacies_pharmacy_uid ON pharmacies (pharmacy_uid);
+CREATE UNIQUE INDEX ix_pharmacies_pharmacy_uid ON pharmacies (pharmacy_uid);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_pharmacies_vritan_id ON pharmacies (vritan_id);
+CREATE UNIQUE INDEX ix_pharmacies_vritan_id ON pharmacies (vritan_id);
 
-CREATE INDEX IF NOT EXISTS ix_access_requests_doctor_id ON access_requests (doctor_id);
+CREATE INDEX ix_access_requests_doctor_id ON access_requests (doctor_id);
 
-CREATE INDEX IF NOT EXISTS ix_access_requests_id ON access_requests (id);
+CREATE INDEX ix_access_requests_id ON access_requests (id);
 
-CREATE INDEX IF NOT EXISTS ix_access_requests_patient_id ON access_requests (patient_id);
+CREATE INDEX ix_access_requests_patient_id ON access_requests (patient_id);
 
-CREATE INDEX IF NOT EXISTS ix_ai_analysis_caches_id ON ai_analysis_caches (id);
+CREATE INDEX ix_ai_analysis_caches_id ON ai_analysis_caches (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_audit_logs_event_id ON audit_logs (event_id);
+CREATE UNIQUE INDEX ix_audit_logs_event_id ON audit_logs (event_id);
 
-CREATE INDEX IF NOT EXISTS ix_audit_logs_event_type ON audit_logs (event_type);
+CREATE INDEX ix_audit_logs_event_type ON audit_logs (event_type);
 
-CREATE INDEX IF NOT EXISTS ix_audit_logs_id ON audit_logs (id);
+CREATE INDEX ix_audit_logs_id ON audit_logs (id);
 
-CREATE INDEX IF NOT EXISTS ix_audit_logs_organization_id ON audit_logs (organization_id);
+CREATE INDEX ix_audit_logs_organization_id ON audit_logs (organization_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_branches_branch_uid ON branches (branch_uid);
+CREATE UNIQUE INDEX ix_branches_branch_uid ON branches (branch_uid);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_branches_email_verification_token ON branches (email_verification_token);
+CREATE UNIQUE INDEX ix_branches_email_verification_token ON branches (email_verification_token);
 
-CREATE INDEX IF NOT EXISTS ix_branches_id ON branches (id);
+CREATE INDEX ix_branches_id ON branches (id);
 
-CREATE INDEX IF NOT EXISTS ix_doctor_availability_exceptions_id ON doctor_availability_exceptions (id);
+CREATE INDEX ix_doctor_availability_exceptions_id ON doctor_availability_exceptions (id);
 
-CREATE INDEX IF NOT EXISTS ix_hospital_documents_id ON hospital_documents (id);
+CREATE INDEX ix_hospital_documents_id ON hospital_documents (id);
 
-CREATE INDEX IF NOT EXISTS ix_hospital_verification_histories_id ON hospital_verification_histories (id);
+CREATE INDEX ix_hospital_verification_histories_id ON hospital_verification_histories (id);
 
-CREATE INDEX IF NOT EXISTS ix_medical_records_id ON medical_records (id);
+CREATE INDEX ix_medical_records_id ON medical_records (id);
 
-CREATE INDEX IF NOT EXISTS ix_medical_records_patient_id ON medical_records (patient_id);
+CREATE INDEX ix_medical_records_patient_id ON medical_records (patient_id);
 
-CREATE INDEX IF NOT EXISTS ix_organization_labs_id ON organization_labs (id);
+CREATE INDEX ix_organization_labs_id ON organization_labs (id);
 
-CREATE INDEX IF NOT EXISTS ix_organization_pharmacies_id ON organization_pharmacies (id);
+CREATE INDEX ix_organization_pharmacies_id ON organization_pharmacies (id);
 
-CREATE INDEX IF NOT EXISTS ix_organization_settings_id ON organization_settings (id);
+CREATE INDEX ix_organization_settings_id ON organization_settings (id);
 
-CREATE INDEX IF NOT EXISTS ix_prescriptions_created_at ON prescriptions (created_at);
+CREATE INDEX ix_prescriptions_created_at ON prescriptions (created_at);
 
-CREATE INDEX IF NOT EXISTS ix_prescriptions_doctor_id ON prescriptions (doctor_id);
+CREATE INDEX ix_prescriptions_doctor_id ON prescriptions (doctor_id);
 
-CREATE INDEX IF NOT EXISTS ix_prescriptions_id ON prescriptions (id);
+CREATE INDEX ix_prescriptions_id ON prescriptions (id);
 
-CREATE INDEX IF NOT EXISTS ix_prescriptions_patient_id ON prescriptions (patient_id);
+CREATE INDEX ix_prescriptions_patient_id ON prescriptions (patient_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_prescriptions_prescription_id ON prescriptions (prescription_id);
+CREATE UNIQUE INDEX ix_prescriptions_prescription_id ON prescriptions (prescription_id);
 
-CREATE INDEX IF NOT EXISTS ix_appointment_slots_id ON appointment_slots (id);
+CREATE INDEX ix_appointment_slots_id ON appointment_slots (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_appointment_slots_slot_uid ON appointment_slots (slot_uid);
+CREATE UNIQUE INDEX ix_appointment_slots_slot_uid ON appointment_slots (slot_uid);
 
-CREATE INDEX IF NOT EXISTS ix_branch_documents_branch_id ON branch_documents (branch_id);
+CREATE INDEX ix_branch_documents_branch_id ON branch_documents (branch_id);
 
-CREATE INDEX IF NOT EXISTS ix_branch_documents_id ON branch_documents (id);
+CREATE INDEX ix_branch_documents_id ON branch_documents (id);
 
-CREATE INDEX IF NOT EXISTS ix_branch_laboratory_status ON branch_laboratory_affiliations (laboratory_id, status);
+CREATE INDEX ix_branch_laboratory_status ON branch_laboratory_affiliations (laboratory_id, status);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_departments_department_uid ON departments (department_uid);
+CREATE UNIQUE INDEX ix_departments_department_uid ON departments (department_uid);
 
-CREATE INDEX IF NOT EXISTS ix_departments_id ON departments (id);
+CREATE INDEX ix_departments_id ON departments (id);
 
-CREATE INDEX IF NOT EXISTS ix_doctor_availabilities_id ON doctor_availabilities (id);
+CREATE INDEX ix_doctor_availabilities_id ON doctor_availabilities (id);
 
-CREATE INDEX IF NOT EXISTS ix_organization_memberships_id ON organization_memberships (id);
+CREATE INDEX ix_organization_memberships_id ON organization_memberships (id);
 
-CREATE INDEX IF NOT EXISTS ix_prescription_activities_id ON prescription_activities (id);
+CREATE INDEX ix_prescription_activities_id ON prescription_activities (id);
 
-CREATE INDEX IF NOT EXISTS ix_prescription_activities_prescription_id ON prescription_activities (prescription_id);
+CREATE INDEX ix_prescription_activities_prescription_id ON prescription_activities (prescription_id);
 
-CREATE INDEX IF NOT EXISTS ix_prescription_audit_logs_id ON prescription_audit_logs (id);
+CREATE INDEX ix_prescription_audit_logs_id ON prescription_audit_logs (id);
 
-CREATE INDEX IF NOT EXISTS ix_prescription_audit_logs_prescription_id ON prescription_audit_logs (prescription_id);
+CREATE INDEX ix_prescription_audit_logs_prescription_id ON prescription_audit_logs (prescription_id);
 
-CREATE INDEX IF NOT EXISTS ix_prescription_medicines_id ON prescription_medicines (id);
+CREATE INDEX ix_prescription_medicines_id ON prescription_medicines (id);
 
-CREATE INDEX IF NOT EXISTS ix_prescription_medicines_prescription_id ON prescription_medicines (prescription_id);
+CREATE INDEX ix_prescription_medicines_prescription_id ON prescription_medicines (prescription_id);
 
-CREATE INDEX IF NOT EXISTS ix_prescription_verifications_id ON prescription_verifications (id);
+CREATE INDEX ix_prescription_verifications_id ON prescription_verifications (id);
 
-CREATE INDEX IF NOT EXISTS ix_prescription_verifications_medical_record_id ON prescription_verifications (medical_record_id);
+CREATE INDEX ix_prescription_verifications_medical_record_id ON prescription_verifications (medical_record_id);
 
-CREATE INDEX IF NOT EXISTS ix_prescription_verifications_prescription_id ON prescription_verifications (prescription_id);
+CREATE INDEX ix_prescription_verifications_prescription_id ON prescription_verifications (prescription_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_prescription_verifications_verification_id ON prescription_verifications (verification_id);
+CREATE UNIQUE INDEX ix_prescription_verifications_verification_id ON prescription_verifications (verification_id);
 
-CREATE INDEX IF NOT EXISTS ix_appointment_slot_locks_id ON appointment_slot_locks (id);
+CREATE INDEX ix_appointment_slot_locks_id ON appointment_slot_locks (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_appointments_appointment_uid ON appointments (appointment_uid);
+CREATE UNIQUE INDEX ix_appointments_appointment_uid ON appointments (appointment_uid);
 
-CREATE INDEX IF NOT EXISTS ix_appointments_id ON appointments (id);
+CREATE INDEX ix_appointments_id ON appointments (id);
 
-CREATE INDEX IF NOT EXISTS ix_branch_doctor_affiliations_id ON branch_doctor_affiliations (id);
+CREATE INDEX ix_branch_doctor_affiliations_id ON branch_doctor_affiliations (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_doctor_profiles_doctor_uid ON doctor_profiles (doctor_uid);
+CREATE UNIQUE INDEX ix_doctor_profiles_doctor_uid ON doctor_profiles (doctor_uid);
 
-CREATE INDEX IF NOT EXISTS ix_doctor_profiles_id ON doctor_profiles (id);
+CREATE INDEX ix_doctor_profiles_id ON doctor_profiles (id);
 
-CREATE INDEX IF NOT EXISTS ix_doctor_transfer_requests_doctor_id ON doctor_transfer_requests (doctor_id);
+CREATE INDEX ix_doctor_transfer_requests_doctor_id ON doctor_transfer_requests (doctor_id);
 
-CREATE INDEX IF NOT EXISTS ix_doctor_transfer_requests_id ON doctor_transfer_requests (id);
+CREATE INDEX ix_doctor_transfer_requests_id ON doctor_transfer_requests (id);
 
-CREATE INDEX IF NOT EXISTS ix_doctor_transfer_requests_organization_id ON doctor_transfer_requests (organization_id);
+CREATE INDEX ix_doctor_transfer_requests_organization_id ON doctor_transfer_requests (organization_id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_doctor_transfer_requests_token_hash ON doctor_transfer_requests (token_hash);
+CREATE UNIQUE INDEX ix_doctor_transfer_requests_token_hash ON doctor_transfer_requests (token_hash);
 
-CREATE INDEX IF NOT EXISTS ix_organization_employee_assignments_id ON organization_employee_assignments (id);
+CREATE INDEX ix_organization_employee_assignments_id ON organization_employee_assignments (id);
 
-CREATE INDEX IF NOT EXISTS ix_organization_employee_assignments_organization_id ON organization_employee_assignments (organization_id);
+CREATE INDEX ix_organization_employee_assignments_organization_id ON organization_employee_assignments (organization_id);
 
-CREATE INDEX IF NOT EXISTS ix_organization_employee_assignments_user_id ON organization_employee_assignments (user_id);
+CREATE INDEX ix_organization_employee_assignments_user_id ON organization_employee_assignments (user_id);
 
-CREATE INDEX IF NOT EXISTS ix_organization_invitations_email ON organization_invitations (email);
+CREATE INDEX ix_organization_invitations_email ON organization_invitations (email);
 
-CREATE INDEX IF NOT EXISTS ix_organization_invitations_id ON organization_invitations (id);
+CREATE INDEX ix_organization_invitations_id ON organization_invitations (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_organization_invitations_invite_token_hash ON organization_invitations (invite_token_hash);
+CREATE UNIQUE INDEX ix_organization_invitations_invite_token_hash ON organization_invitations (invite_token_hash);
 
-CREATE INDEX IF NOT EXISTS ix_organization_invitations_organization_id ON organization_invitations (organization_id);
+CREATE INDEX ix_organization_invitations_organization_id ON organization_invitations (organization_id);
 
-CREATE INDEX IF NOT EXISTS ix_organization_invitations_status ON organization_invitations (status);
+CREATE INDEX ix_organization_invitations_status ON organization_invitations (status);
 
-CREATE INDEX IF NOT EXISTS ix_appointment_histories_id ON appointment_histories (id);
+CREATE INDEX ix_appointment_histories_id ON appointment_histories (id);
 
-CREATE INDEX IF NOT EXISTS ix_follow_ups_id ON follow_ups (id);
+CREATE INDEX ix_follow_ups_id ON follow_ups (id);
 
-CREATE INDEX IF NOT EXISTS ix_lab_orders_id ON lab_orders (id);
+CREATE INDEX ix_lab_orders_id ON lab_orders (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_lab_orders_order_uid ON lab_orders (order_uid);
+CREATE UNIQUE INDEX ix_lab_orders_order_uid ON lab_orders (order_uid);
 
-CREATE INDEX IF NOT EXISTS ix_medical_timeline_events_id ON medical_timeline_events (id);
+CREATE INDEX ix_medical_timeline_events_id ON medical_timeline_events (id);
 
-CREATE INDEX IF NOT EXISTS ix_pharmacy_orders_id ON pharmacy_orders (id);
+CREATE INDEX ix_pharmacy_orders_id ON pharmacy_orders (id);
 
-CREATE UNIQUE INDEX IF NOT EXISTS ix_pharmacy_orders_order_uid ON pharmacy_orders (order_uid);
+CREATE UNIQUE INDEX ix_pharmacy_orders_order_uid ON pharmacy_orders (order_uid);
 
-CREATE INDEX IF NOT EXISTS ix_diagnostic_lab_order ON diagnostic_order_assignments (laboratory_id, order_id);
+CREATE INDEX ix_diagnostic_lab_order ON diagnostic_order_assignments (laboratory_id, order_id);
 
-CREATE INDEX IF NOT EXISTS ix_diagnostic_org_branch ON diagnostic_order_assignments (organization_id, branch_id);
+CREATE INDEX ix_diagnostic_org_branch ON diagnostic_order_assignments (organization_id, branch_id);
 
-CREATE INDEX IF NOT EXISTS ix_lab_order_items_id ON lab_order_items (id);
+CREATE INDEX ix_lab_order_items_id ON lab_order_items (id);
 
-CREATE INDEX IF NOT EXISTS ix_pharmacy_order_items_id ON pharmacy_order_items (id);
+CREATE INDEX ix_pharmacy_order_items_id ON pharmacy_order_items (id);
 
-CREATE INDEX IF NOT EXISTS ix_pharmacy_prescription_orders_pharmacy_id ON pharmacy_prescription_orders (pharmacy_id);
+CREATE INDEX ix_pharmacy_prescription_orders_pharmacy_id ON pharmacy_prescription_orders (pharmacy_id);
 
-CREATE INDEX IF NOT EXISTS ix_result_verifications_id ON result_verifications (id);
+CREATE INDEX ix_result_verifications_id ON result_verifications (id);
 
-CREATE INDEX IF NOT EXISTS ix_sample_collections_id ON sample_collections (id);
+CREATE INDEX ix_sample_collections_id ON sample_collections (id);
 
-CREATE INDEX IF NOT EXISTS ix_lab_results_id ON lab_results (id);
+CREATE INDEX ix_lab_results_id ON lab_results (id);
 
 CREATE TABLE IF NOT EXISTS vritan_provider_usage (
     provider VARCHAR(24) NOT NULL,

@@ -12,7 +12,7 @@ export function useAdminDashboard(token) {
     apiRequestsToday: 12450, // Mock metric
     avgConfidence: 94.2, // Mock metric
   });
-  const [health, setHealth] = useState({
+  const [health] = useState({
     database: "healthy",
     firebase: "healthy",
     gemini: "healthy",

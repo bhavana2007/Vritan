@@ -1,7 +1,7 @@
 import PrescriptionQr from "../components/PrescriptionQr";
 import MedicineAlternativesPanel from "../components/MedicineAlternativesPanel";
 import { useEffect, useState } from "react";
-import { usePrescriptions } from "../context/PrescriptionContext";
+import { usePrescriptions } from "../context/prescriptions";
 import { recordsApi } from "../api/records";
 
 function formatDate(value) {

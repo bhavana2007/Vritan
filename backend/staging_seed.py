@@ -1,5 +1,6 @@
 """Provision synthetic staging accounts with unique operator-generated passwords."""
 
+import argparse
 import json
 import os
 import re
@@ -92,6 +93,10 @@ def seed(db, passwords, phone):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--nationwide", action="store_true",
+                        help="Also load the nationwide synthetic healthcare demonstration dataset.")
+    args = parser.parse_args()
     if app_environment() != "staging" or engine.url.database != "vritan_staging":
         raise SystemExit("The fixture command only accepts the dedicated staging database.")
     try:
@@ -115,6 +120,12 @@ if __name__ == "__main__":
             try:
                 with Session(connection) as session, session.begin():
                     seed(session, passwords, phone)
+                if args.nationwide:
+                    from services.nationwide_synthetic_seed import seed_nationwide_ecosystem
+
+                    with Session(connection) as session:
+                        summary = seed_nationwide_ecosystem(session)
+                        print(f"Nationwide synthetic hubs loaded: {summary.get('hubs', 0)}")
             finally:
                 connection.execute(text("SELECT RELEASE_LOCK('vritan-staging-fixtures')"))
     except (RuntimeError, SQLAlchemyError, ValueError):

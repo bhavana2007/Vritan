@@ -30,7 +30,7 @@ def test_db_appointments_for_248():
             continue
             
         try:
-            if sync_appointment_status(apt, slot):
+            if sync_appointment_status(db, apt, slot):
                 db.commit()
             print(f"  After sync: {apt.status}")
         except Exception as e:
