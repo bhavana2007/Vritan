@@ -5,14 +5,16 @@ import logging
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from appointment_models import Appointment, AppointmentSlot, DoctorProfile
+from appointment_models import Appointment, AppointmentSlot
 from appointment_utils import can_cancel_appointment, get_current_ist_time, slot_time
-from models import Doctor, MedicalRecord, Patient, Prescription, User
-from org_models import Branch, BranchDoctorAffiliation, Department, Organization
+from models import Doctor, MedicalRecord, Patient, Prescription
+from org_models import Branch, Department, Organization
 from services.location_service import appointment_location_details
 from services.medicine_alternatives import evaluate_prescription_alternatives
 from services.appointment_discovery import (
     ACTIVE_APPOINTMENT_STATUSES,
+    _collect_eligible_doctors,
+    _get_open_slots_for_date,
     discover_appointments,
     location_matches,
     parse_preferred_date,
@@ -32,7 +34,7 @@ class VoiceAgentTools:
             {
                 "name": "find_doctor_appointment",
                 "description": (
-                    "Finds verified doctors and available appointment slots for any specialty or symptom "
+                    "Search the live directory by doctor name, hospital, location, specialty or symptom "
                     "(e.g., heart doctor, skin doctor, eye doctor, bone doctor, child doctor, ear doctor, "
                     "kidney doctor, general doctor) in an optional city. If date is omitted, searches "
                     "upcoming availability across the next 10 days."
@@ -60,8 +62,11 @@ class VoiceAgentTools:
                             "type": "string",
                             "description": "Optional specific doctor name if requested",
                         },
+                        "hospital_name": {
+                            "type": "string",
+                            "description": "Hospital or branch named by the patient. Keep separate from city.",
+                        },
                     },
-                    "required": ["specialty"],
                 },
             },
             {
@@ -71,6 +76,7 @@ class VoiceAgentTools:
                     "type": "object",
                     "properties": {
                         "doctor_id": {"type": "integer"},
+                        "branch_id": {"type": "integer", "description": "Branch from the matching doctor listing"},
                         "date": {"type": "string", "description": "YYYY-MM-DD"},
                         "time": {"type": "string", "description": "e.g. '10:00 AM'"},
                         "slot_id": {"type": "integer"},
@@ -187,6 +193,7 @@ class VoiceAgentTools:
                     "type": "object",
                     "properties": {
                         "doctor_id": {"type": "integer"},
+                        "branch_id": {"type": "integer", "description": "Branch from the matching doctor listing"},
                         "date": {"type": "string", "description": "YYYY-MM-DD"},
                     },
                     "required": ["doctor_id", "date"],
@@ -243,6 +250,7 @@ class VoiceAgentTools:
         logger.info("VOICE_ORGANIZATION_SEARCH: name=%s, city=%s", name, city)
         try:
             query = self.db.query(Organization).filter(
+                Organization.is_active.is_(True),
                 Organization.is_deleted.is_(False),
                 Organization.status == "ACTIVE",
                 Organization.verification_status.in_(["VERIFIED", "APPROVED"]),
@@ -256,6 +264,7 @@ class VoiceAgentTools:
                     branches = self.db.query(Branch).filter(
                         Branch.organization_id == org.id,
                         Branch.is_deleted.is_(False),
+                        Branch.is_active.is_(True),
                         Branch.status == "ACTIVE",
                     ).all()
                     branch_texts = [b.address for b in branches] + [b.name for b in branches]
@@ -273,6 +282,7 @@ class VoiceAgentTools:
         try:
             branches = self.db.query(Branch).filter(
                 Branch.organization_id == organization_id,
+                Branch.is_active.is_(True),
                 Branch.is_deleted.is_(False),
                 Branch.status == "ACTIVE",
             ).all()
@@ -298,59 +308,34 @@ class VoiceAgentTools:
     def search_doctors(self, department_id: int) -> str:
         logger.info("VOICE_DOCTOR_SEARCH: department_id=%s", department_id)
         try:
-            affiliations = self.db.query(BranchDoctorAffiliation).filter(
-                BranchDoctorAffiliation.department_id == department_id,
-                BranchDoctorAffiliation.is_deleted.is_(False),
-                BranchDoctorAffiliation.status == "ACTIVE",
-            ).all()
-            doctor_ids = [aff.doctor_id for aff in affiliations]
-            doctors = self.db.query(Doctor).filter(
-                Doctor.user_id.in_(doctor_ids or [-1]),
-                Doctor.is_verified.is_(True),
-                Doctor.verification_status == "APPROVED",
-            ).all()
-            profiles = {
-                p.doctor_id: p
-                for p in self.db.query(DoctorProfile).filter(
-                    DoctorProfile.doctor_id.in_(doctor_ids or [-1]),
-                    DoctorProfile.is_deleted.is_(False),
-                ).all()
-            }
             results = [
                 {
-                    "id": d.user_id,
-                    "name": d.full_name,
-                    "specialization": d.specialization,
-                    "consultation_fee": int(profiles[d.user_id].consultation_fee)
-                    if d.user_id in profiles and profiles[d.user_id].consultation_fee
-                    else 500,
+                    "id": d["doctor_id"],
+                    "name": d["doctor_name"],
+                    "specialization": d["specialization"],
+                    "consultation_fee": d["consultation_fee"],
+                    "branch_id": d["branch_id"],
                 }
-                for d in doctors
+                for d in _collect_eligible_doctors(self.db) if d["department_id"] == department_id
             ]
             return json.dumps({"status": "success", "doctors": results})
         except Exception as e:
             logger.error("Error in search_doctors: %s", type(e).__name__)
             return json.dumps({"status": "error", "message": "Failed to search doctors."})
 
-    def find_available_slots(self, doctor_id: int, date: str) -> str:
-        logger.info("VOICE_SLOT_SEARCH: doctor_id=%s, date=%s", doctor_id, date)
-        try:
-            from routers.patient_portal import get_slots
+    def _doctor_slots(self, doctor_id: int, date: str, branch_id: int | None):
+        for doctor in _collect_eligible_doctors(self.db, doctor_id):
+            if doctor["branch_id"] is not None and doctor["department_id"] is None:
+                continue
+            if branch_id is not None and doctor["branch_id"] != branch_id:
+                continue
+            slots = _get_open_slots_for_date(self.db, self.patient, doctor_id, date, doctor["branch_id"])
+            yield doctor, slots
 
+    def find_available_slots(self, doctor_id: int, date: str, branch_id: int = None) -> str:
+        try:
             parsed = parse_preferred_date(date) or date
-            dummy_user = User(id=self.patient.user_id, role="patient")
-            slots = get_slots(doctor_id=doctor_id, date=parsed, db=self.db, current_user=dummy_user)
-            now_ist = get_current_ist_time()
-            today_str = now_ist.date().isoformat()
-            available = []
-            for s in slots:
-                if not s.get("available"):
-                    continue
-                if parsed == today_str:
-                    parsed_t = slot_time(now_ist.date(), s["time"])
-                    if parsed_t and parsed_t <= now_ist:
-                        continue
-                available.append(s)
+            available = [slot for _, slots in self._doctor_slots(doctor_id, parsed, branch_id) for slot in slots]
             return json.dumps({"status": "success", "date": parsed, "slots": available})
         except Exception as e:
             logger.error("Error in find_available_slots: %s", type(e).__name__)
@@ -362,66 +347,36 @@ class VoiceAgentTools:
         date: str,
         time: str,
         slot_id: int = None,
+        branch_id: int = None,
     ) -> str:
         try:
-            from routers.patient_portal import get_slots
-
             parsed_date = parse_preferred_date(date) or date
-            doc = self.db.query(Doctor).filter(
-                Doctor.user_id == doctor_id,
-                Doctor.is_verified.is_(True),
-                Doctor.verification_status == "APPROVED",
-            ).first()
-            if not doc:
-                return json.dumps({"success": False, "message": "Doctor is not available."})
+            matches = [
+                (doctor, slot, slots)
+                for doctor, slots in self._doctor_slots(doctor_id, parsed_date, branch_id)
+                for slot in slots
+                if (slot_id is None or slot["id"] == slot_id)
+                and time.strip().casefold() == slot["time"].strip().casefold()
+            ]
+            if len(matches) != 1:
+                return json.dumps({"success": False, "reason": "SLOT_UNAVAILABLE"})
 
-            dummy_user = User(id=self.patient.user_id, role="patient")
-            slots = get_slots(doctor_id=doctor_id, date=parsed_date, db=self.db, current_user=dummy_user)
-            available = [s for s in slots if s.get("available")]
-            chosen = None
-            norm_time = time.strip().lower()
-            for s in available:
-                if slot_id and s.get("id") == slot_id:
-                    chosen = s
-                    break
-                if norm_time == s.get("time", "").strip().lower():
-                    chosen = s
-                    break
-            if not chosen:
-                return json.dumps({
-                    "success": False,
-                    "reason": "SLOT_UNAVAILABLE",
-                    "message": "That time slot isn't open anymore.",
-                    "available_slots": [s["time"] for s in available[:6]],
-                })
-
-            aff = self.db.query(BranchDoctorAffiliation).filter(
-                BranchDoctorAffiliation.doctor_id == doctor_id,
-                BranchDoctorAffiliation.is_deleted.is_(False),
-                BranchDoctorAffiliation.status == "ACTIVE",
-            ).first()
-            branch = self.db.query(Branch).filter(Branch.id == aff.branch_id).first() if aff else None
-            dept = self.db.query(Department).filter(Department.id == aff.department_id).first() if (aff and aff.department_id) else None
-            org = self.db.query(Organization).filter(Organization.id == branch.organization_id).first() if branch else None
-            profile = self.db.query(DoctorProfile).filter(DoctorProfile.doctor_id == doctor_id).first()
-            fee = profile.consultation_fee if profile and profile.consultation_fee is not None else None
-
-            apt_type = "Hospital" if org else ("Telemedicine" if "telemedicine" in (doc.practice_type or "").lower() else "Independent Clinic")
+            doc, chosen, available = matches[0]
             return json.dumps({
                 "success": True,
-                "doctor": doc.full_name,
-                "doctor_id": doc.user_id,
-                "consultation_fee": fee,
-                "organization": org.name if org else (doc.clinic_name or "VRITAN Clinic"),
-                "organization_id": org.id if org else None,
-                "branch": branch.name if branch else None,
-                "branch_id": branch.id if branch else None,
-                "department": dept.name if dept else doc.specialization,
-                "department_id": dept.id if dept else None,
+                "doctor": doc["doctor_name"],
+                "doctor_id": doctor_id,
+                "consultation_fee": doc["consultation_fee"],
+                "organization": doc["organization_name"],
+                "organization_id": doc["organization_id"],
+                "branch": doc["branch_name"],
+                "branch_id": doc["branch_id"],
+                "department": doc["department_name"],
+                "department_id": doc["department_id"],
                 "date": parsed_date,
                 "time": chosen["time"],
                 "slot_id": chosen["id"],
-                "appointment_type": apt_type,
+                "appointment_type": doc["appointment_type"],
                 "available_slots": [{"slot_id": s["id"], "time": s["time"]} for s in available[:6]],
             })
         except Exception as e:
@@ -443,6 +398,14 @@ class VoiceAgentTools:
         try:
             from routers.patient_portal import BookAppointmentRequest
             import routers.patient_portal as patient_portal_router
+
+            # Approval and affiliation may have changed since the previous turn.
+            if not any(
+                (d["organization_id"], d["branch_id"], d["department_id"], d["appointment_type"])
+                == (organization_id, branch_id, department_id, appointment_type)
+                for d in _collect_eligible_doctors(self.db, doctor_id)
+            ):
+                raise HTTPException(status_code=409, detail="This listing has changed. Please search again.")
 
             req = BookAppointmentRequest(
                 doctor_id=doctor_id,
@@ -466,13 +429,15 @@ class VoiceAgentTools:
 
     def find_doctor_appointment(
         self,
-        specialty: str,
+        specialty: str = None,
         date: str = None,
         city: str = None,
         preferred_time: str = None,
         doctor_name: str = None,
+        hospital_name: str = None,
     ) -> str:
-        logger.info("VOICE_MACRO_SEARCH: specialty=%s, date=%s, city=%s", specialty, date, city)
+        if not any((value or '').strip() for value in (specialty, doctor_name, hospital_name, city)):
+            return json.dumps({"success": False, "status": "NEEDS_SEARCH_DETAILS"})
         try:
             result = discover_appointments(
                 db=self.db,
@@ -482,6 +447,7 @@ class VoiceAgentTools:
                 city=city,
                 preferred_time=preferred_time,
                 doctor_name=doctor_name,
+                hospital_name=hospital_name,
             )
             return json.dumps(result)
         except Exception as e:

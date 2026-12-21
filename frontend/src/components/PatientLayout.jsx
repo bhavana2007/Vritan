@@ -6,6 +6,14 @@ import ErrorBoundary from './ErrorBoundary';
 import VoiceAssistant from './VoiceAgent/VoiceAssistant';
 import { Mic } from 'lucide-react';
 
+function cancelSpeech() {
+  try {
+    window.speechSynthesis?.cancel();
+  } catch {
+    // Speech cancellation is best-effort. Navigation must continue if the browser rejects it.
+  }
+}
+
 function Breadcrumbs({ location }) {
   const pathnames = location.pathname.split('/').filter(x => x);
   
@@ -63,11 +71,7 @@ const PatientLayout = () => {
   useEffect(() => {
     setIsMobileOpen(false);
     setIsVoiceAgentOpen(false);
-    if (typeof window !== "undefined" && window.speechSynthesis) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch (e) {}
-    }
+    cancelSpeech();
     
     // Scroll restoration
     const mainElement = document.getElementById('patient-main-content');
@@ -77,15 +81,7 @@ const PatientLayout = () => {
   }, [location.pathname]);
 
   // Clean up any speech synthesis when PatientLayout unmounts (e.g. on logout or switching portal)
-  useEffect(() => {
-    return () => {
-      if (typeof window !== "undefined" && window.speechSynthesis) {
-        try {
-          window.speechSynthesis.cancel();
-        } catch (e) {}
-      }
-    };
-  }, []);
+  useEffect(() => cancelSpeech, []);
 
   // Document Title update
   useEffect(() => {

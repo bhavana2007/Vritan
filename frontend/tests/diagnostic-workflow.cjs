@@ -1,4 +1,4 @@
-// Run against a disposable MariaDB/FastAPI fixture. Fixture settings arrive on stdin.
+// Run against a disposable FastAPI fixture. Fixture settings arrive on stdin.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
@@ -127,6 +127,24 @@ async function walkthrough() {
     await patient.getByText("No prescriptions found yet.").waitFor();
     await lab.goto(origin + "lab/dashboard");
     await lab.getByText("Completed 1", { exact: true }).waitFor();
+
+    step = "laboratory queue refresh";
+    await lab.goto(origin + "lab/queue");
+    await labOrder.waitFor();
+    const [queueResponse] = await Promise.all([
+      lab.waitForResponse((response) => new URL(response.url()).pathname === "/api/v1/laboratory/queue"),
+      lab.getByRole("button", { name: "Refresh", exact: true }).click(),
+    ]);
+    assert.equal(queueResponse.status(), 200);
+    const queue = await queueResponse.json();
+    assert.equal(queue.counts.Completed, 1);
+    step = "laboratory queue status filter";
+    const statuses = lab.getByLabel("Order statuses");
+    await statuses.getByRole("button", { name: /^Ordered \(/ }).click();
+    await lab.getByText("No diagnostic orders in this view.").waitFor();
+    await statuses.getByRole("button", { name: /^Completed \(/ }).click();
+    await labOrder.waitFor();
+    console.log("Passed laboratory queue refresh and status filters against the completed order.");
 
     step = "hospital and branch operations";
     const hospital = await pageFor("hospital");

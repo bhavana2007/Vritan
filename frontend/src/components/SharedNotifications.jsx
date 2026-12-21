@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useNotifications } from "../context/NotificationContext";
+import { useNotifications } from "../context/notifications";
 import LoadingSkeleton from "./LoadingSkeleton";
 
 function SharedNotifications() {

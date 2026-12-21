@@ -85,6 +85,73 @@ def test_org_admin_doctors_api(db):
     assert isinstance(data["data"], list)
 
 
+def test_initial_department_is_scoped_and_does_not_replace_a_transfer(db):
+    from org_models import AuditLog, Department
+    from security import create_access_token
+
+    admin = User(role="hospital_admin", verification_status="APPROVED")
+    outsider = User(role="hospital_admin", verification_status="APPROVED")
+    doctor = User(role="doctor", verification_status="APPROVED")
+    org = Organization(name="Department assignment hospital", verification_status="APPROVED")
+    db.add_all([admin, outsider, doctor, org])
+    db.flush()
+    main, other = [Branch(organization_id=org.id, name=name, status="ACTIVE") for name in ("Main", "Other")]
+    db.add_all([main, other, OrganizationMembership(user_id=admin.id, organization_id=org.id, role="admin"),
+                Doctor(user_id=doctor.id, full_name="Cardiology specialist", specialization="Cardiology",
+                       is_verified=True, verification_status="APPROVED")])
+    db.flush()
+    for branch in (main, other):
+        db.add_all([
+            OrganizationMembership(organization_id=org.id, branch_id=branch.id, user_id=doctor.id, role="doctor"),
+            OrganizationEmployeeAssignment(organization_id=org.id, branch_id=branch.id, user_id=doctor.id,
+                                           role=StaffRole.DOCTOR, status="ACTIVE"),
+            BranchDoctorAffiliation(branch_id=branch.id, doctor_id=doctor.id),
+        ])
+    cardio = Department(branch_id=main.id, name="Cardiology")
+    elsewhere = Department(branch_id=other.id, name="Cardiology")
+    archived = Department(branch_id=main.id, name="Archived", is_active=False)
+    alternative = Department(branch_id=main.id, name="Internal Medicine")
+    db.add_all([cardio, elsewhere, archived, alternative])
+    db.commit()
+    path = f"/api/v1/organizations/{org.id}/doctors"
+
+    def headers(actor):
+        return {"Authorization": "Bearer " + create_access_token(user_id=actor.id, role=actor.role,
+                                                                  email=None, mobile=None, is_verified=True)}
+
+    def assign(dept, actor=admin):
+        return client.put(f"{path}/{doctor.id}/department", headers=headers(actor),
+                          json={"branch_id": main.id, "department_id": dept.id})
+
+    def directory():
+        return {row["branch_id"]: row for row in client.get(path, headers=headers(admin)).json()["data"]}
+
+    assert directory()[main.id]["department_id"] is None
+    assert assign(cardio, outsider).status_code == 403
+    db.add(OrganizationMembership(user_id=outsider.id, organization_id=org.id, role="admin", branch_id=other.id))
+    db.commit()
+    assert assign(cardio, outsider).status_code == 403
+    assert assign(cardio, doctor).status_code == 403
+    assert assign(elsewhere).status_code == 422
+    assert assign(archived).status_code == 422
+    doctor.verification_status = "SUSPENDED"
+    db.commit()
+    assert assign(cardio).status_code == 409
+    doctor.verification_status = "APPROVED"
+    db.commit()
+    assert assign(cardio).status_code == 200
+    assert assign(cardio).status_code == 200
+    assert assign(alternative).status_code == 409
+    db.expire_all()
+    rows = directory()
+    assert rows[main.id]["department_name"] == rows[main.id]["specialization"] == "Cardiology"
+    assert rows[other.id]["department_id"] is None
+    assert {row.branch_id: row.department_id for row in
+            db.query(BranchDoctorAffiliation).filter_by(doctor_id=doctor.id)} == {main.id: cardio.id, other.id: None}
+    assert db.query(AuditLog).filter_by(organization_id=org.id, event_type="doctor_department_assigned").count() == 1
+    assert db.query(DoctorTransferRequest).filter_by(doctor_id=doctor.id).count() == 0
+
+
 def test_doctor_confirmed_transfer_preserves_other_affiliations(db):
     from hashlib import sha256
 

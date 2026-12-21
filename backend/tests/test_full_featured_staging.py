@@ -58,7 +58,7 @@ def isolated_staging_db(monkeypatch, tmp_path):
     monkeypatch.setenv("VRITAN_MANUAL_SQLITE", str(db_file))
     monkeypatch.setenv("VRITAN_FULL_STAGING", "1")
     monkeypatch.setenv("VRITAN_SYNTHETIC_PROVIDERS", "1")
-    monkeypatch.setenv("GEMINI_API_KEY", "AIzaSyntheticTestKeyForUnitTestsOnly12345")
+    monkeypatch.setenv("GEMINI_API_KEY", "synthetic-gemini-api-key-fixture")
     monkeypatch.setenv("OCR_SPACE_API_KEY", "K1234567890synthetic")
     monkeypatch.setenv("VRITAN_PATIENT_AUTH_MODE", "firebase")
     monkeypatch.setenv("FIREBASE_PROJECT_ID", "vritan-staging")
@@ -248,6 +248,102 @@ def test_email_policy_modes_and_expiry(isolated_staging_db, monkeypatch):
     assert len(messages) == 4
 
 
+@pytest.fixture
+def registration_inbox(isolated_staging_db, monkeypatch):
+    """Use the staging policy, quota and OTP services, capturing only the SMTP handoff."""
+    monkeypatch.setenv("EMAIL_TRANSPORT", "smtp")
+    monkeypatch.setenv("SMTP_USERNAME", "sender@sample.org")
+    monkeypatch.setenv("SMTP_PASSWORD", "fixture")
+    monkeypatch.setenv("STAGING_ALLOWED_EMAIL_RECIPIENTS", "existing@sample.org")
+    monkeypatch.delenv("EMAIL_POLICY_MODE", raising=False)
+    email_service.set_email_policy("domains", 10, None, updated_by="admin:1")
+    email_service.add_allowed_domain("hospital.org", added_by="admin:1")
+    inbox = []
+
+    @contextmanager
+    def transport(_cfg, timeout):
+        yield SimpleNamespace(send_message=lambda msg, **env: inbox.append(msg) or {})
+
+    monkeypatch.setattr(email_service, "_smtp_connection", transport)
+    return inbox
+
+
+def _registration_code(inbox, address):
+    captured, = inbox
+    message = BytesParser(policy=policy.default).parsebytes(captured.as_bytes())
+    assert message["To"] == address
+    html = message.get_body(preferencelist=("html",)).get_content()
+    return re.search(r">([0-9]{6})</p>", html)[1]
+
+
+@pytest.mark.parametrize("role", [
+    "doctor", "hospital_admin", "branch_admin", "pharmacist", "lab_tech", "government_authority",
+])
+def test_registration_resumes_after_exact_recipient_authorization(
+    isolated_staging_db, registration_inbox, monkeypatch, role,
+):
+    engine, _ = isolated_staging_db
+    address = "pending@sample.org"
+    with Session(engine) as db:
+        user = User(role=role, email=address, verification_status="PENDING_EMAIL_VERIFICATION")
+        db.add(user)
+        db.commit()
+        user_id = user.id
+        blocked = otp_service.generate_verification_otp_with_status(db, user_id, address)
+        assert blocked["email_error_code"] == "unauthorized_recipient" and not registration_inbox
+        assert not db.query(EmailVerificationToken).filter_by(user_id=user_id, is_used=False).count()
+
+    assert email_service.add_allowed_recipient(address, added_by="admin:1")
+    assert email_service.is_recipient_authorized("existing@sample.org")
+    assert email_service.is_recipient_authorized("admin@hospital.org")
+    assert not email_service.is_recipient_authorized("pending+other@sample.org")
+    # Advance only the isolated OTP clock past the resend cooldown.
+    now = utc_now() + timedelta(seconds=61)
+    monkeypatch.setattr(otp_service, "utc_now", lambda: now)
+    client = TestClient(app_main.app)
+    payload = {"email": address, "role": role}
+    assert client.post("/resend-email-otp", json=payload).json()["email_sent"] is True
+    code = _registration_code(registration_inbox, address)
+    result = client.post("/verify-email-otp", json={**payload, "otp": code})
+    assert result.is_success and result.json()["status"] == "PENDING_ADMIN_APPROVAL"
+    with Session(engine) as db:
+        applicant = db.query(User).filter_by(email=address, role=role).one()
+        assert applicant.id == user_id and applicant.verification_status == "PENDING_ADMIN_APPROVAL"
+
+
+def test_branch_owner_authorization_does_not_authorize_applicant(
+    isolated_staging_db, registration_inbox, monkeypatch,
+):
+    from org_models import OrganizationMembership
+    from routers import organization
+
+    engine, _ = isolated_staging_db
+    with Session(engine) as db:
+        owner = User(role="hospital_admin", email="existing@sample.org", verification_status="APPROVED")
+        org = Organization(name="Test hospital", is_active=True, verification_status="APPROVED")
+        db.add_all([owner, org])
+        db.flush()
+        branch = Branch(organization_id=org.id, name="Test branch", admin_email="branch@sample.org",
+                        status="AWAITING_MAIN_ADMIN_OTP", is_active=False)
+        db.add_all([branch, OrganizationMembership(organization_id=org.id, user_id=owner.id, role="admin")])
+        db.commit()
+        args = (str(org.id), branch.id)
+        organization.resend_branch_creation_otp(*args, owner, db)
+        owner_code = _registration_code(registration_inbox, owner.email)
+        registration_inbox.clear()
+        organization.verify_branch_creation_otp(*args, organization.BranchVerifyOtpPayload(otp=owner_code), owner, db)
+        assert branch.status == "AWAITING_BRANCH_ADMIN_OTP" and not branch.email_verified
+        assert not registration_inbox
+        assert email_service.add_allowed_recipient(branch.admin_email, added_by="admin:1")
+        now = utc_now() + timedelta(seconds=61)
+        monkeypatch.setattr(otp_service, "utc_now", lambda: now)
+        organization.resend_branch_creation_otp(*args, owner, db)
+        code = _registration_code(registration_inbox, branch.admin_email)
+        organization.verify_branch_creation_otp(*args, organization.BranchVerifyOtpPayload(otp=code), owner, db)
+        assert branch.email_verified and not branch.is_active
+        assert branch.verification_status == "PENDING_ADMIN_APPROVAL"
+
+
 def test_email_quota_across_aliases_and_workflows(isolated_staging_db, monkeypatch):
     monkeypatch.setenv("SMTP_USERNAME", "sender@gmail.com")
     monkeypatch.setenv("SMTP_PASSWORD", "fixture")
@@ -423,11 +519,23 @@ def test_pharmacy_and_lab_otp_verification_and_honest_failure(isolated_staging_d
         assert u_phar.verification_status == VerificationState.PENDING_ADMIN_APPROVAL.value
 
 
+def test_nationwide_seed_refuses_production_before_connecting(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    with pytest.raises(RuntimeError, match="require staging or test"):
+        seed_nationwide_ecosystem(None)
+
+
 def test_nationwide_seed_integrations_and_gov_analytics_endpoints(isolated_staging_db):
     test_engine, _ = isolated_staging_db
+    assert email_service.add_allowed_recipient("vip@college.org", added_by="admin:1")
+    before = email_service.list_allowed_recipients()
     with Session(test_engine) as db:
+        db.add(User(role="doctor", email="pending@college.org",
+                    verification_status=VerificationState.PENDING_EMAIL_VERIFICATION.value))
+        db.commit()
         first = seed_nationwide_ecosystem(db, demo_password="TestDemoPassword!2026")
         second = seed_nationwide_ecosystem(db, demo_password="TestDemoPassword!2026")
+        assert email_service.list_allowed_recipients() == before
         assert first["hubs"] == 7
         assert first["created"]["hospitals"] == 7
         assert first["created"]["doctors"] == 7
@@ -460,8 +568,10 @@ def test_nationwide_seed_integrations_and_gov_analytics_endpoints(isolated_stagi
         assert "budget" in svcs["gemini"]
 
         gov = client.get("/api/v1/government/analytics", headers={"Authorization": f"Bearer {gov_token}"})
-        assert gov.status_code == 200
-        body = gov.json()
+        assert gov.status_code == 403
+        admin_analytics = client.get("/api/v1/government/analytics", headers={"Authorization": f"Bearer {admin_token}"})
+        assert admin_analytics.status_code == 200
+        body = admin_analytics.json()
         assert body["anonymized"] is True
         assert body["overview"]["hospitals"] >= 7
         assert len(body["regional_infrastructure"]) >= 7
@@ -537,3 +647,78 @@ def test_email_policy_diagnostics_domain_statuses_quotas_and_validation(isolated
     assert email_service.get_recipient_email_quota("vip@college.org") == {"used": 1, "limit": 6, "remaining": 5}
     recipients = {item["email"]: item for item in email_service.list_allowed_recipients(include_quota=True)}
     assert recipients["vip@college.org"]["quota"] == {"used": 1, "limit": 6, "remaining": 5}
+
+
+def test_https_email_transports_brevo_resend_gmail_api(isolated_staging_db, monkeypatch):
+    monkeypatch.setenv("FROM_EMAIL", "noreply@vritan.example.org")
+    monkeypatch.setenv("FROM_NAME", "VRITAN Health")
+    monkeypatch.setenv("STAGING_ALLOWED_EMAIL_RECIPIENTS", "tester@sample.org")
+    monkeypatch.delenv("SMTP_PASSWORD", raising=False)
+    monkeypatch.delenv("SMTP_USERNAME", raising=False)
+    monkeypatch.delenv("SMTP_EMAIL", raising=False)
+
+    sent = []
+
+    def fake_post(url, headers=None, json=None, data=None, allow_redirects=True, timeout=None):
+        sent.append({"url": url, "headers": headers, "json": json, "data": data, "allow_redirects": allow_redirects})
+        if "oauth2.googleapis.com/token" in url:
+            return SimpleNamespace(status_code=200, ok=True, json=lambda: {"access_token": "tok-synthetic"})
+        return SimpleNamespace(status_code=202, ok=True, json=lambda: {"ok": True})
+
+    def fake_get(url, headers=None, allow_redirects=True, timeout=None):
+        return SimpleNamespace(status_code=200, ok=True, json=lambda: {"ok": True})
+
+    monkeypatch.setattr(email_service.requests, "post", fake_post)
+    monkeypatch.setattr(email_service.requests, "get", fake_get)
+
+    # 1. Brevo HTTPS transport passes require_delivery=True and preserves policy & template payload
+    monkeypatch.setenv("EMAIL_TRANSPORT", "brevo")
+    monkeypatch.setenv("BREVO_API_KEY", "xkeysib-synthetic-test")
+    st = email_service.get_smtp_status()
+    assert st["available"] is True and st["transport"] == "brevo" and st["mode"] == "https_api"
+    assert email_service.test_smtp_connection()["ok"] is True
+    assert email_service.send_otp_email("tester@sample.org", "112233")
+    assert sent[-1]["url"] == "https://api.brevo.com/v3/smtp/email"
+    assert sent[-1]["allow_redirects"] is False
+    assert not email_service.send_otp_email("blocked@sample.org", "112233")
+
+    # 2. Resend HTTPS transport passes require_delivery=True
+    monkeypatch.setenv("EMAIL_TRANSPORT", "resend")
+    monkeypatch.setenv("RESEND_API_KEY", "re_synthetic_test")
+    assert email_service.get_smtp_status()["available"] is True
+    assert email_service.test_smtp_connection()["ok"] is True
+    assert email_service.send_otp_email("tester@sample.org", "445566")
+    assert sent[-1]["url"] == "https://api.resend.com/emails"
+
+    # 3. Gmail API OAuth2 HTTPS transport exchanges token and sends base64url MIME message
+    monkeypatch.setenv("EMAIL_TRANSPORT", "gmail_api")
+    monkeypatch.setenv("GMAIL_API_CLIENT_ID", "cid-synthetic")
+    monkeypatch.setenv("GMAIL_API_CLIENT_SECRET", "csec-synthetic")
+    monkeypatch.setenv("GMAIL_API_REFRESH_TOKEN", "rtok-synthetic")
+    assert email_service.get_smtp_status()["available"] is True
+    assert email_service.send_otp_email("tester@sample.org", "778899")
+    assert "gmail.googleapis.com" in sent[-1]["url"]
+    assert "raw" in sent[-1]["json"]
+
+    # 4. Retryability semantics: 401 non-retryable, 429 retryable, network failure retryable
+    monkeypatch.setenv("EMAIL_TRANSPORT", "brevo")
+    monkeypatch.setattr(
+        email_service.requests, "post",
+        lambda *a, **kw: SimpleNamespace(status_code=401, ok=False, json=lambda: {}),
+    )
+    res_auth = email_service._send_email("tester@sample.org", "Subj", "<p>Hi</p>", require_delivery=True)
+    assert res_auth.code == "authentication_failed" and res_auth.retryable is False
+
+    monkeypatch.setattr(
+        email_service.requests, "post",
+        lambda *a, **kw: SimpleNamespace(status_code=429, ok=False, json=lambda: {}),
+    )
+    res_429 = email_service._send_email("tester@sample.org", "Subj", "<p>Hi</p>", require_delivery=True)
+    assert res_429.code == "provider_rejection" and res_429.retryable is True
+
+    def raise_net(*a, **kw):
+        raise email_service.requests.ConnectionError("net down")
+
+    monkeypatch.setattr(email_service.requests, "post", raise_net)
+    res_net = email_service._send_email("tester@sample.org", "Subj", "<p>Hi</p>", require_delivery=True)
+    assert res_net.code == "network_failure" and res_net.retryable is True

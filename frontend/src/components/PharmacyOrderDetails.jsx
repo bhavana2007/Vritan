@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 
 const PharmacyOrderDetails = ({ order, onClose }) => {
     // Mock items based on order

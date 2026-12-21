@@ -9,6 +9,7 @@ from typing import Any
 from services.appointment_discovery import (
     SPECIALTY_CATALOG,
     LOCATION_SPELLING_ALIASES,
+    normalized_doctor_name,
     parse_preferred_date,
 )
 from services.provider_budget import take_provider_request
@@ -43,6 +44,16 @@ def _format_doctor_name(name: str | None) -> str:
     if re.match(r"^dr\.?\s+", cleaned, re.IGNORECASE):
         return cleaned
     return f"Dr. {cleaned}"
+
+
+def _listing_label(listing: dict[str, Any]) -> str:
+    name = _format_doctor_name(listing.get("doctor"))
+    org = listing.get("organization") or ""
+    branch = listing.get("branch") or ""
+    location = branch if org.casefold() in branch.casefold() else org
+    if branch and branch.casefold() not in location.casefold():
+        location += f" ({branch})"
+    return f"{name} at {location}" if location else name
 
 
 def _is_booking_confirmation(user_text: str) -> bool:
@@ -104,6 +115,7 @@ class VoiceAgentCore:
                 "date": None,
                 "preferred_time": None,
                 "doctor_name": None,
+                "hospital_name": None,
             },
             "candidate_options": [],
             "pending_navigation": None,
@@ -139,8 +151,8 @@ HOW TO HELP WITH APPOINTMENTS:
    - "ear doctor" / "throat" / "sinus" -> ENT specialist
    - "kidney doctor" -> Nephrologist
    - "general doctor" / "fever" / "cold" -> General physician
-2. Whenever the patient mentions a specialty, doctor type, symptom, or city — EVEN IF they didn't give a date — call `find_doctor_appointment` right away! Do NOT ask for a date before checking upcoming availability first.
-3. Preserve the patient's city, specialty, date, and time preferences across turns unless they explicitly change them.
+2. Always call find_doctor_appointment for each doctor search, even if a previous search had no results. Pass doctor_name and hospital_name exactly as requested. A name alone is sufficient. Never infer a specialty or city from a name.
+3. Keep preferences for follow-up questions. Start a fresh search for a new doctor or hospital. Doctors without open slots are registered but cannot be booked. Never substitute another doctor for a named request.
 4. When `find_doctor_appointment` finds options, share the real doctor name, hospital/clinic name, consultation fee, date, and available time slots naturally, and ask if they'd like to book one (or pick another time/doctor).
 5. If the patient picks a different time or doctor from the options, call `select_appointment_slot` to verify and lock in the selection before asking for confirmation.
 6. NEVER fabricate doctors, hospitals, fees, dates, or slots. Only mention facts returned by your tools.
@@ -165,21 +177,42 @@ HOW TO HELP WITH APPOINTMENTS:
         if not isinstance(args, dict):
             return
         prefs = self.state["preferences"]
-        for key in ("city", "specialty", "date", "preferred_time", "doctor_name"):
+        if args.get("doctor_name") or args.get("hospital_name"):
+            prefs.clear()
+        elif args.get("specialty"):
+            prefs.pop("doctor_name", None)
+            prefs.pop("hospital_name", None)
+        for key in ("city", "specialty", "date", "preferred_time", "doctor_name", "hospital_name"):
             val = args.get(key)
             if isinstance(val, str) and val.strip():
                 prefs[key] = val.strip()
 
+    def _apply_discovery(self, result: dict[str, Any]) -> str:
+        # A failed search must invalidate the previous doctor and confirmation.
+        self.current_offer = result if result.get("success") else None
+        self.state.update({key: (self.current_offer or {}).get(field) for field, key in _BOOKING_FIELDS.items()})
+        self.state["candidate_options"] = (self.current_offer or {}).get("options") or []
+        self.state["appointment_state"] = "READY_FOR_CONFIRMATION" if self.current_offer else "IDLE"
+        return self._format_discovery_response(result)
+
+    def _find_appointments(self, args: dict[str, Any]) -> str:
+        prefs = self.state["preferences"]
+        if not (args.get("doctor_name") or args.get("hospital_name")):
+            if not args.get("city") and prefs.get("city"):
+                args["city"] = prefs["city"]
+            if not args.get("specialty") and (args.get("date") or args.get("preferred_time")):
+                for key in ("doctor_name", "hospital_name", "specialty"):
+                    if prefs.get(key):
+                        args[key] = prefs[key]
+        self._update_preferences(args)
+        return self.tools_handler.find_doctor_appointment(**args)
+
     def _format_discovery_response(self, result: dict[str, Any]) -> str:
         if result.get("success"):
-            doc_label = _format_doctor_name(result.get("doctor"))
-            org = result.get("organization") or "the clinic"
-            branch = result.get("branch")
             fee = result.get("consultation_fee")
             date = result.get("date")
             time = result.get("time")
 
-            location_part = f"{org} ({branch})" if branch and branch not in org else org
             fee_part = f" The visit is ₹{fee:g}." if isinstance(fee, (int, float)) else ""
             alt_slots = [
                 s["time"] for s in (result.get("available_slots") or [])
@@ -191,12 +224,18 @@ HOW TO HELP WITH APPOINTMENTS:
                 if opt.get("doctor") and opt.get("doctor") != result.get("doctor")
             ]
 
-            msg = f"{doc_label} at {location_part} has an opening {_spoken_date(date)} at {time}.{fee_part}"
+            msg = f"{_listing_label(result)} has an opening {_spoken_date(date)} at {time}.{fee_part}"
             if alt_slots:
                 msg += f" {alt_slots[0]} is open too."
             if other_docs:
                 msg += f" I also see {', '.join(other_docs)} available."
-            msg += " Want me to book the first time?" if alt_slots else " Want me to book it?"
+            unscheduled = result.get("doctors_without_slots") or []
+            if unscheduled:
+                names = ", ".join(_listing_label(d) for d in unscheduled[:2])
+                msg += f" I also found {names}, with no openings for this search."
+                msg += f" Want me to book {_format_doctor_name(result.get('doctor'))} at {time}?"
+            else:
+                msg += " Want me to book the first time?" if alt_slots else " Want me to book it?"
             return msg
 
         status_code = result.get("status") or result.get("reason")
@@ -204,6 +243,15 @@ HOW TO HELP WITH APPOINTMENTS:
         req_spec = req.get("specialty") or "that specialty"
         req_city = req.get("city")
         req_date = req.get("date")
+
+        if status_code == "NO_MATCHING_DOCTOR":
+            return "I couldn't find a verified doctor with that name. Could you check the spelling?"
+        if status_code == "NO_MATCHING_HOSPITAL":
+            return "I couldn't find a matching doctor at that hospital or branch. Could you check the name?"
+        if status_code == "NEEDS_SEARCH_DETAILS":
+            return "Which doctor, hospital, or specialty should I check?"
+        if status_code == "SLOT_UNAVAILABLE":
+            return "That slot is unavailable. Would you like me to check again?"
 
         if status_code == "NO_DOCTORS_IN_LOCATION":
             parts = [f"I checked {req_city}, and there aren't any registered {req_spec} doctors available there right now."]
@@ -228,7 +276,7 @@ HOW TO HELP WITH APPOINTMENTS:
 
         if status_code == "NO_SLOTS_ON_DATE":
             doc_names = ", ".join(
-                _format_doctor_name(d.get("doctor")) for d in (result.get("doctors") or [])[:2]
+                _listing_label(d) for d in (result.get("doctors") or [])[:2]
             ) or "matching doctors"
             parts = [f"I found {doc_names}" + (f" in {req_city}" if req_city else "") + f", but there's nothing open on {_spoken_date(req_date)}."]
             alt_dates = result.get("alternative_dates") or []
@@ -243,11 +291,11 @@ HOW TO HELP WITH APPOINTMENTS:
 
         if status_code == "NO_SLOTS_CONFIGURED":
             doc_names = ", ".join(
-                _format_doctor_name(d.get("doctor")) for d in (result.get("doctors") or [])[:2]
+                _listing_label(d) for d in (result.get("doctors") or [])[:2]
             ) or "matching doctors"
             return (
                 f"I found {doc_names}" + (f" in {req_city}" if req_city else "")
-                + ", though they don't have any upcoming appointment slots open right now. "
+                + ". There are no open appointment slots for the dates I checked. "
                 "Would you like me to check a nearby city or another specialty?"
             )
 
@@ -302,6 +350,19 @@ HOW TO HELP WITH APPOINTMENTS:
             if normalized in {"no", "no thanks", "never mind", "nevermind"}:
                 self.state["appointment_state"] = "IDLE"
                 return "No problem. I left your appointment as it was."
+
+        # A direct name lookup must be answered from the current directory even
+        # when a previous offer has a fee or location ready to read back.
+        if re.search(r"\b(dr|doctor|available|find|appointment with)\b", normalized) and not re.search(
+            r"\b(cancel|move|reschedule|my appointments?|booked|directions|navigate|prescription|medicine|"
+            r"maps|next week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+            normalized,
+        ):
+            intent = self._extract_fallback_intent(user_text)
+            if intent["doctor_name"]:
+                reply = self._apply_discovery(json.loads(self._find_appointments(intent)))
+                self._record_fallback_history(user_text, reply)
+                return reply
 
         confirmed_booking = None
         if self.state["appointment_state"] == "READY_FOR_CONFIRMATION":
@@ -395,37 +456,14 @@ HOW TO HELP WITH APPOINTMENTS:
                     elif name in ("find_doctor_appointment", "select_appointment_slot"):
                         try:
                             if name == "find_doctor_appointment":
-                                self._update_preferences(args)
-                                if not args.get("city") and self.state["preferences"].get("city"):
-                                    args["city"] = self.state["preferences"]["city"]
-                                result_json = self.tools_handler.find_doctor_appointment(**args)
+                                result_json = self._find_appointments(args)
                             else:
                                 result_json = self.tools_handler.select_appointment_slot(**args)
-
-                            r = json.loads(result_json)
-                            if r.get("success"):
-                                self.current_offer = r
-                                self.state.update({
-                                    "doctor": r.get("doctor_id"),
-                                    "department": r.get("department_id"),
-                                    "branch": r.get("branch_id"),
-                                    "organization": r.get("organization_id"),
-                                    "date": r.get("date"),
-                                    "time": r.get("time"),
-                                    "slot": r.get("slot_id"),
-                                    "appointment_type": r.get("appointment_type"),
-                                    "appointment_state": "READY_FOR_CONFIRMATION",
-                                    "candidate_options": r.get("options") or self.state.get("candidate_options") or [],
-                                })
-                                spoken_response = self._format_discovery_response(r)
-                                logger.info("[VOICE AI] Tool result: success")
-                            else:
-                                spoken_response = self._format_discovery_response(r)
-                                logger.info("[VOICE AI] Tool result: failure")
+                            spoken_response = self._apply_discovery(json.loads(result_json))
                         except Exception as e:
                             logger.error("Discovery tool error: %s", type(e).__name__)
                             result_json = json.dumps({"error": "Appointment search failed"})
-                            spoken_response = "I ran into a technical hiccup while checking appointments. Let's try that again in a moment."
+                            spoken_response = self._apply_discovery({"status": "ERROR"})
 
                     elif name == "get_my_appointments":
                         try:
@@ -634,6 +672,48 @@ HOW TO HELP WITH APPOINTMENTS:
     def _extract_fallback_intent(self, user_text: str) -> dict[str, Any]:
         lower = re.sub(r"\s+", " ", user_text.lower()).strip()
 
+        # Resolve names from this turn, including transcriptions without a title.
+        from models import Doctor
+        from org_models import Branch, Organization
+
+        spoken = " " + " ".join(re.findall(r"[^\W_]+", lower)) + " "
+
+        def mentioned(values):
+            matches = []
+            for value, in values:
+                name = normalized_doctor_name(value)
+                if " " in name and f" {name} " in spoken:
+                    matches.append(value)
+            return max(matches, key=len, default=None)
+
+        organizations = self.db.query(Organization.name).filter(
+            Organization.is_deleted.is_(False), Organization.is_active.is_(True),
+            Organization.status == "ACTIVE", Organization.verification_status.in_(("APPROVED", "VERIFIED")),
+        )
+        branches = self.db.query(Branch.name).filter(
+            Branch.is_deleted.is_(False), Branch.is_active.is_(True), Branch.status == "ACTIVE",
+        )
+        hospital = mentioned(organizations.union_all(branches).all())
+        doctor = mentioned(self.db.query(Doctor.full_name).filter(
+            Doctor.is_verified.is_(True), Doctor.verification_status.in_(("APPROVED", "VERIFIED"))
+        ).all())
+        if not doctor or re.search(r"\bdr\.?\s", lower):
+            titled = re.search(
+                r"\b(?:dr\.?|doctor)\s+(.+?)(?=\s+(?:at|in|near|from|on|for|today|tomorrow|available|please|is|has|with|this|next|morning|afternoon|evening|fee|cost|price|slots?|availability)\b|['’]s\b|[?,!]|$)",
+                lower,
+            )
+            if titled and not re.match(
+                r"^(?:at|in|near|from|for|on|today|tomorrow|available|please|with|who|is|appointment|"
+                r"appointments|slots?|to|that|this|can|and|or|around|by|next|now|named|called)\b", titled[1]
+            ):
+                # A registered short name must not silently replace a longer,
+                # explicitly spoken name (e.g. "Dr Mira Sample Rao").
+                requested = titled[1].strip()
+                if not doctor or normalized_doctor_name(requested).startswith(normalized_doctor_name(doctor) + " "):
+                    doctor = requested
+        if hospital:
+            lower = re.sub(rf"\b(?:(?:at|in|near|from)\s+)?{re.escape(hospital.lower())}\b", " ", lower).strip()
+
         # Specialty extraction (longest alias match)
         matched_specialty = None
         best_len = 0
@@ -650,8 +730,8 @@ HOW TO HELP WITH APPOINTMENTS:
             lower,
         )
         stop_words = {
-            "the", "my", "this", "that", "morning", "afternoon", "evening", "today",
-            "tomorrow", "book", "slot", "appointment", "doctor", "check", "find",
+            "dr", "the", "my", "this", "that", "morning", "afternoon", "evening", "today",
+            "tomorrow", "book", "slot", "appointment", "doctor", "check", "find", "see", "visit", "consult",
         }
         if city_match and city_match.group(1) not in stop_words:
             matched_city = city_match.group(1).title()
@@ -661,14 +741,10 @@ HOW TO HELP WITH APPOINTMENTS:
                     matched_city = alias.title()
                     break
             if not matched_city:
-                try:
-                    from org_models import Organization
-                    for org in self.db.query(Organization.city).filter(Organization.is_deleted.is_(False)).all():
-                        if org.city and re.search(rf"\b{re.escape(org.city.lower())}\b", lower):
-                            matched_city = org.city
-                            break
-                except Exception:
-                    pass
+                for org in self.db.query(Organization.city).filter(Organization.is_deleted.is_(False)).all():
+                    if org.city and re.search(rf"\b{re.escape(org.city.lower())}\b", lower):
+                        matched_city = org.city
+                        break
 
         # Date extraction
         matched_date = None
@@ -695,6 +771,8 @@ HOW TO HELP WITH APPOINTMENTS:
                     break
 
         return {
+            "doctor_name": doctor,
+            "hospital_name": hospital,
             "specialty": matched_specialty,
             "city": matched_city,
             "date": matched_date,
@@ -838,131 +916,28 @@ HOW TO HELP WITH APPOINTMENTS:
 
         intent = self._extract_fallback_intent(text)
         has_search_clue = bool(
-            intent["specialty"] or intent["city"] or intent["date"] or intent["preferred_time"]
+            any(intent.values())
             or any(w in lower for w in ("appointment", "doctor", "slot", "book", "available", "specialist"))
         )
         if not has_search_clue:
             return None
 
         # Slot selection from previous options
-        if intent["preferred_time"] and self.state.get("candidate_options") and not intent["specialty"] and not intent["city"]:
+        if intent["preferred_time"] and self.state.get("candidate_options") and not any(
+            intent[k] for k in ("specialty", "city", "doctor_name", "hospital_name", "date")
+        ):
             top_opt = self.state["candidate_options"][0]
             for slot in top_opt.get("available_slots") or []:
                 if intent["preferred_time"].lower() in slot["time"].lower():
                     sel = json.loads(self.tools_handler.select_appointment_slot(
                         doctor_id=top_opt["doctor_id"],
+                        branch_id=top_opt.get("branch_id"),
                         date=top_opt["date"],
                         time=slot["time"],
                         slot_id=slot["slot_id"],
                     ))
-                    if sel.get("success"):
-                        self.current_offer = sel
-                        self.state.update({
-                            "doctor": sel.get("doctor_id"),
-                            "department": sel.get("department_id"),
-                            "branch": sel.get("branch_id"),
-                            "organization": sel.get("organization_id"),
-                            "date": sel.get("date"),
-                            "time": sel.get("time"),
-                            "slot": sel.get("slot_id"),
-                            "appointment_type": sel.get("appointment_type"),
-                            "appointment_state": "READY_FOR_CONFIRMATION",
-                        })
-                        return self._format_discovery_response(sel)
+                    return self._apply_discovery(sel)
 
-        specialty = intent["specialty"] or self.state["preferences"].get("specialty")
-        city = intent["city"] or self.state["preferences"].get("city")
-        date_val = intent["date"]
-        if not specialty:
-            return "Sure! Which type of doctor or specialty are you looking for, and in which city?"
-
-        self._update_preferences({"specialty": specialty, "city": city, "date": date_val, "preferred_time": intent["preferred_time"]})
-        r = json.loads(self.tools_handler.find_doctor_appointment(
-            specialty=specialty,
-            date=date_val,
-            city=city,
-            preferred_time=intent["preferred_time"],
-        ))
-        if r.get("success"):
-            self.current_offer = r
-            self.state.update({
-                "doctor": r.get("doctor_id"),
-                "department": r.get("department_id"),
-                "branch": r.get("branch_id"),
-                "organization": r.get("organization_id"),
-                "date": r.get("date"),
-                "time": r.get("time"),
-                "slot": r.get("slot_id"),
-                "appointment_type": r.get("appointment_type"),
-                "appointment_state": "READY_FOR_CONFIRMATION",
-                "candidate_options": r.get("options") or [],
-            })
-        return self._format_discovery_response(r)
-
-    def _fallback_rule_based_processor(self, user_text: str) -> str:
-        """Deterministic state machine used by unit tests when Gemini is mocked."""
-        text = user_text.lower()
-        positive_words = ["yes", "confirm", "book it", "sure", "okay", "do it", "yeah"]
-
-        if self.state["appointment_state"] == "READY_FOR_CONFIRMATION":
-            if any(w in text for w in positive_words):
-                self.state["appointment_state"] = "CONFIRMED"
-            else:
-                self.state["appointment_state"] = "CANCELLED"
-                return "Okay, I have cancelled the booking."
-
-        if self.state["appointment_state"] == "CONFIRMED":
-            self.state["appointment_state"] = "BOOKING"
-            try:
-                res = self.tools_handler.book_appointment(
-                    doctor_id=self.state["doctor"],
-                    department_id=self.state["department"],
-                    branch_id=self.state["branch"],
-                    organization_id=self.state["organization"],
-                    date=self.state["date"],
-                    time=self.state["time"],
-                    slot_id=self.state["slot"],
-                    appointment_type=self.state["appointment_type"] or "Hospital",
-                )
-                r = json.loads(res)
-                if r.get("status") == "success":
-                    self.state["appointment_state"] = "BOOKED"
-                    return "Your appointment has been booked successfully"
-                self.state["appointment_state"] = "BOOKING_FAILED"
-                return "I'm sorry, I couldn't complete the booking right now."
-            except Exception:
-                self.state["appointment_state"] = "BOOKING_FAILED"
-                return "I'm sorry, I couldn't complete the booking right now."
-
-        if "cardiologist" in text:
-            orgs = json.loads(self.tools_handler.search_organizations(name="Apollo"))
-            if orgs.get("organizations"):
-                org_id = orgs["organizations"][0]["id"]
-                branches = json.loads(self.tools_handler.search_branches(org_id))
-                if branches.get("branches"):
-                    branch_id = branches["branches"][0]["id"]
-                    depts = json.loads(self.tools_handler.search_departments(branch_id))
-                    if depts.get("departments"):
-                        dept_id = depts["departments"][0]["id"]
-                        docs = json.loads(self.tools_handler.search_doctors(dept_id))
-                        if docs.get("doctors"):
-                            doc_id = docs["doctors"][0]["id"]
-                            tomorrow = (datetime.datetime.now() + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
-                            slots = json.loads(self.tools_handler.find_available_slots(doc_id, tomorrow))
-                            if slots.get("slots"):
-                                slot = slots["slots"][0]
-                                self.state.update({
-                                    "organization": org_id,
-                                    "branch": branch_id,
-                                    "department": dept_id,
-                                    "doctor": doc_id,
-                                    "date": tomorrow,
-                                    "time": slot["time"],
-                                    "slot": slot["id"],
-                                    "appointment_type": "Hospital",
-                                    "appointment_state": "READY_FOR_CONFIRMATION",
-                                })
-                                return f"I found Dr. {docs['doctors'][0]['name']} at {orgs['organizations'][0]['name']} tomorrow at {slot['time']}. Would you like me to book this appointment?"
-            return "I couldn't find an available cardiologist."
-
-        return f"Hello {self.patient.full_name}. I'm your VRITAN voice assistant. I can help you find doctors, check your appointments, and book an appointment. How can I help?"
+        if not any(intent.values()):
+            return self._apply_discovery({"status": "NEEDS_SEARCH_DETAILS"})
+        return self._apply_discovery(json.loads(self._find_appointments(intent)))

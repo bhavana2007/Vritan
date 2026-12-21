@@ -1,5 +1,3 @@
-import React from "react";
-
 // Standard icon props wrapper to ensure consistency
 const withIcon = (SvgPath) => {
   return ({ className = "h-6 w-6", size = 24, strokeWidth = 2, ...props }) => (

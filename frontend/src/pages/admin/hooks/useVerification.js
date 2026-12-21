@@ -88,8 +88,6 @@ export function useVerification(token) {
       const formattedType = orgType === "laboratory" ? "lab" : orgType;
       await adminService.performOrgAction(token, formattedType, orgId, action, reason);
       await fetchVerificationData();
-    } catch (err) {
-      throw err;
     } finally {
       setProcessingId(null);
     }

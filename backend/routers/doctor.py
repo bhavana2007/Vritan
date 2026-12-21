@@ -9,13 +9,13 @@ from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from database import get_db
+from services.clinician_schedule import replace_weekly_schedule, weekly_scope
 from services.audit_service import log_privacy_event
 from services.consent import consent_status, require_record_consent
 from lab_models import DIAGNOSTIC_REPORT_TYPE
 from models import AccessRequest, Doctor, Patient, Prescription, MedicalRecord, User as UserModel
 from schemas import (
     AccessRequestPublic,
-    DoctorDashboardStats,
     DoctorInsights,
     DoctorProfile,
     MedicalRecordPublic,
@@ -25,6 +25,7 @@ from schemas import (
     RecentActivityItem,
     UpcomingFollowUp,
 )
+from routers.doctor_schedule import ExceptionPayload, LegacyAvailabilityPayload, list_schedule_exceptions, save_schedule_exception
 from security import InvalidTokenError, create_access_token, decode_access_token, hash_password, verify_password
 
 router = APIRouter(prefix="/doctor", tags=["doctor"])
@@ -66,8 +67,13 @@ def _current_user_from_token(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Doctor profile not found",
         )
-    if doctor.user.role != "doctor" or doctor.user.verification_status in ("SUSPENDED", "REJECTED"):
-        raise HTTPException(status_code=403, detail="Doctor account is inactive")
+    if (
+        doctor.user.role != "doctor"
+        or not doctor.is_verified
+        or (doctor.user.verification_status or "").upper() not in ("APPROVED", "VERIFIED")
+        or (doctor.verification_status or "").upper() not in ("APPROVED", "VERIFIED")
+    ):
+        raise HTTPException(status_code=403, detail="Doctor account is not approved or active")
     return doctor
 
 
@@ -83,158 +89,6 @@ def _require_verified_doctor(current_doctor: Doctor) -> Doctor:
             detail="Doctor account must be verified before searching patients",
         )
     return current_doctor
-
-
-@router.get("/me", response_model=DoctorProfile)
-def doctor_me(current_doctor: Doctor = Depends(_current_user_from_token)):
-    return current_doctor
-
-
-@router.get("/dashboard-stats", response_model=DoctorDashboardStats)
-def doctor_dashboard_stats(
-    current_doctor: Doctor = Depends(_current_user_from_token),
-    db: Session = Depends(get_db),
-):
-    _require_verified_doctor(current_doctor)
-
-    # Total patients (unique patients the doctor has interacted with via access requests)
-    total_patients = (
-        db.query(AccessRequest.patient_id)
-        .filter(AccessRequest.doctor_id == current_doctor.user_id)
-        .distinct()
-        .count()
-    )
-
-    # Prescriptions today
-    import zoneinfo
-
-    IST = zoneinfo.ZoneInfo("Asia/Kolkata")
-    today_ist_dt = datetime.now(IST)
-    today = today_ist_dt.date()
-    
-    # We still need UTC bounds for querying created_at which is stored in UTC
-    start_of_day_ist = today_ist_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-    end_of_day_ist = start_of_day_ist + timedelta(days=1)
-    
-    start_of_day = start_of_day_ist.astimezone(timezone.utc).replace(tzinfo=None)
-    end_of_day = end_of_day_ist.astimezone(timezone.utc).replace(tzinfo=None)
-
-    prescriptions_today = (
-        db.query(Prescription)
-        .filter(
-            Prescription.doctor_id == current_doctor.user_id,
-            Prescription.created_at >= start_of_day,
-            Prescription.created_at < end_of_day,
-        )
-        .count()
-    )
-
-    # Prescriptions this month
-    current_month_start = today.replace(day=1)
-    prescriptions_this_month = (
-        db.query(Prescription)
-        .filter(
-            Prescription.doctor_id == current_doctor.user_id,
-            Prescription.created_at >= current_month_start,
-            Prescription.created_at < (current_month_start + timedelta(days=31)).replace(day=1)
-        )
-        .count()
-    )
-
-    # Total prescriptions
-    total_prescriptions = (
-        db.query(Prescription)
-        .filter(Prescription.doctor_id == current_doctor.user_id)
-        .count()
-    )
-
-    # Pending access requests
-    pending_access_requests = (
-        db.query(AccessRequest)
-        .filter(
-            AccessRequest.doctor_id == current_doctor.user_id,
-            AccessRequest.status == "pending",
-        )
-        .count()
-    )
-
-    # Active approved patients (with non-expired approved access)
-    active_approved_patients = (
-        db.query(AccessRequest.patient_id)
-        .filter(
-            AccessRequest.doctor_id == current_doctor.user_id,
-            AccessRequest.status == "approved",
-            AccessRequest.expires_at > _now_utc(),
-        )
-        .distinct()
-        .count()
-    )
-    
-    # Recently accessed patients
-    recently_accessed_patients_ids = (
-        db.query(AccessRequest.patient_id)
-        .filter(
-            AccessRequest.doctor_id == current_doctor.user_id,
-            AccessRequest.status == "approved",
-        )
-        .order_by(AccessRequest.expires_at.desc())
-        .limit(5)
-        .distinct()
-        .subquery()
-    )
-    recently_accessed_patients = (
-        db.query(Patient)
-        .join(recently_accessed_patients_ids, Patient.id == recently_accessed_patients_ids.c.patient_id)
-        .all()
-    )
-
-    # Appointments and queues
-    from models import Appointment, AppointmentSlot
-    
-    today_appointments = (
-        db.query(Appointment)
-        .join(AppointmentSlot, Appointment.slot_id == AppointmentSlot.id)
-        .filter(
-            Appointment.doctor_id == current_doctor.user_id,
-            AppointmentSlot.date == today
-        )
-        .count()
-    )
-    
-    waiting_queue = (
-        db.query(Appointment)
-        .join(AppointmentSlot, Appointment.slot_id == AppointmentSlot.id)
-        .filter(
-            Appointment.doctor_id == current_doctor.user_id,
-            AppointmentSlot.date == today,
-            Appointment.status.in_(["Checked-In", "Waiting"])
-        )
-        .count()
-    )
-    
-    active_consultations = (
-        db.query(Appointment)
-        .join(AppointmentSlot, Appointment.slot_id == AppointmentSlot.id)
-        .filter(
-            Appointment.doctor_id == current_doctor.user_id,
-            AppointmentSlot.date == today,
-            Appointment.status == "In Progress"
-        )
-        .count()
-    )
-
-    return DoctorDashboardStats(
-        total_patients=total_patients,
-        prescriptions_today=prescriptions_today,
-        prescriptions_this_month=prescriptions_this_month,
-        total_prescriptions=total_prescriptions,
-        pending_access_requests=pending_access_requests,
-        active_approved_patients=active_approved_patients,
-        recently_accessed_patients=[PatientSearchResult.model_validate(p) for p in recently_accessed_patients],
-        today_appointments=today_appointments,
-        waiting_queue=waiting_queue,
-        active_consultations=active_consultations,
-    )
 
 
 @router.get("/patients/approved", response_model=list[AccessRequestPublic])
@@ -1171,100 +1025,41 @@ def delete_account(
 @router.get("/availability")
 def get_availability(
     current_doctor: Doctor = Depends(_current_user_from_token),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    from appointment_models import DoctorAvailability
-    availabilities = db.query(DoctorAvailability).filter(DoctorAvailability.doctor_id == current_doctor.user_id).all()
     return [
-        {
-            "id": a.id,
-            "branch_id": a.branch_id,
-            "day_of_week": a.day_of_week,
-            "start_time": a.start_time,
-            "end_time": a.end_time,
-            "slot_duration_minutes": a.slot_duration_minutes
-        } for a in availabilities
+        {"id": row.id, "branch_id": row.branch_id, "day_of_week": row.day_of_week,
+         "start_time": row.start_time, "end_time": row.end_time, "slot_duration_minutes": row.slot_duration_minutes}
+        for row in weekly_scope(db, current_doctor.user_id, None).all()
     ]
+
 
 @router.post("/availability")
 def save_availability(
-    payload: dict,
+    payload: LegacyAvailabilityPayload,
     current_doctor: Doctor = Depends(_current_user_from_token),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    from appointment_models import DoctorAvailability
-    # Clear existing weekly slots
-    db.query(DoctorAvailability).filter(DoctorAvailability.doctor_id == current_doctor.user_id).delete()
-    
-    avail_list = payload.get("availabilities", [])
-    for item in avail_list:
-        avail = DoctorAvailability(
-            doctor_id=current_doctor.user_id,
-            branch_id=item.get("branch_id"), # Nullable for telemedicine
-            day_of_week=item.get("day_of_week"),
-            start_time=item.get("start_time"),
-            end_time=item.get("end_time"),
-            slot_duration_minutes=item.get("slot_duration_minutes", 30)
-        )
-        db.add(avail)
-    db.commit()
+    replace_weekly_schedule(db, current_doctor.user_id, payload.branch_id,
+                            payload.slot_duration_minutes or 30, payload.availabilities)
     return {"message": "Availability settings saved successfully"}
+
 
 @router.get("/availability/exceptions")
 def get_exceptions(
     current_doctor: Doctor = Depends(_current_user_from_token),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    from appointment_models import DoctorAvailabilityException
-    exceptions = db.query(DoctorAvailabilityException).filter(DoctorAvailabilityException.doctor_id == current_doctor.user_id).all()
-    return [
-        {
-            "id": e.id,
-            "exception_date": str(e.exception_date) if e.exception_date else None,
-            "exception_type": e.exception_type,
-            "start_time": e.start_time,
-            "end_time": e.end_time,
-            "is_recurring": e.is_recurring,
-            "recurrence_pattern": e.recurrence_pattern
-        } for e in exceptions
-    ]
+    return list_schedule_exceptions(db, current_doctor.user_id)
+
 
 @router.post("/availability/exceptions")
 def add_exception(
-    payload: dict,
+    payload: ExceptionPayload,
     current_doctor: Doctor = Depends(_current_user_from_token),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
-    from appointment_models import DoctorAvailabilityException
-    from datetime import datetime
-    
-    is_recurring = bool(payload.get("is_recurring", False))
-    recurrence_pattern = payload.get("recurrence_pattern")
-    
-    exc_date = None
-    if not is_recurring:
-        date_str = payload.get("exception_date")
-        if date_str:
-            exc_date = datetime.strptime(date_str, "%Y-%m-%d").date()
-            
-            # Clear generated slots for this doctor on this day
-            from appointment_models import AppointmentSlot
-            db.query(AppointmentSlot).filter(
-                AppointmentSlot.doctor_id == current_doctor.user_id,
-                AppointmentSlot.date == exc_date
-            ).delete()
-
-    exc = DoctorAvailabilityException(
-        doctor_id=current_doctor.user_id,
-        exception_date=exc_date,
-        exception_type=payload.get("exception_type", "Leave"),
-        start_time=payload.get("start_time"),
-        end_time=payload.get("end_time"),
-        is_recurring=is_recurring,
-        recurrence_pattern=recurrence_pattern
-    )
-    db.add(exc)
-    db.commit()
+    save_schedule_exception(db, current_doctor.user_id, payload)
     return {"message": "Exception/Leave configuration added successfully"}
 
 @router.get("/profile-settings")

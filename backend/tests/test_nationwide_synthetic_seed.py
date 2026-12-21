@@ -61,7 +61,7 @@ def test_government_suppresses_rare_patients_and_free_text():
     from sqlalchemy.orm import Session
 
     from database import Base
-    from models import Doctor, Patient, Prescription, User
+    from models import Admin, Doctor, Patient, Prescription, User
     from routers.api.v1.government import get_anonymized_public_health_analytics
 
     engine = create_engine("sqlite://")
@@ -84,7 +84,7 @@ def test_government_suppresses_rare_patients_and_free_text():
                 db.add(Prescription(prescription_id=f"rare-{i}", patient_id=people[0].id, doctor_id=clinician.id,
                                     created_by=clinician.id, diagnosis="Hypertension", symptoms="fixture"))
             db.flush()
-            response = get_anonymized_public_health_analytics(db=db)
+            response = get_anonymized_public_health_analytics(current_user=Admin(id=1), db=db)
             assert response["disease_surveillance"] == [{"condition": "Asthma", "cases": 10}]
             assert "Private fixture patient" not in json.dumps(response)
             assert "Confidential Person Example" not in json.dumps(response)

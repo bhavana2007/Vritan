@@ -5,9 +5,8 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from database import get_db
-from models import Admin, Doctor
+from models import Admin, Doctor, GovernmentAuthority
 from schemas import (
-    AdminDoctorPublic,
     AdminLoginRequest,
     AdminProfile,
     GoogleLoginRequest,
@@ -204,37 +203,6 @@ def admin_profile(current_admin: Admin = Depends(require_current_admin)):
     return current_admin
 
 
-@router.get("/doctors", response_model=list[AdminDoctorPublic])
-def admin_doctors(
-    status_filter: str = Query(default="pending", alias="status"),
-    current_admin: Admin = Depends(require_current_admin),
-    db: Session = Depends(get_db),
-):
-    del current_admin
-    query = db.query(Doctor)
-    
-    if status_filter == "pending":
-        query = query.filter(Doctor.verification_status.in_(["PENDING_ADMIN_VERIFICATION", "PENDING_ADMIN_APPROVAL", "pending"]))
-    elif status_filter != "all":
-        query = query.filter(Doctor.verification_status == status_filter)
-        
-    return query.order_by(Doctor.created_at.desc(), Doctor.user_id.desc()).all()
-
-
-@router.post("/doctors/{doctor_user_id}/approve", response_model=AdminDoctorPublic)
-def admin_approve_doctor(doctor_user_id: int, payload: dict, current_admin: Admin = Depends(require_current_admin),
-                         db: Session = Depends(get_db)):
-    admin_organization_action("doctor", doctor_user_id, {"action": "APPROVE", "reason": payload.get("reason")}, current_admin, db)
-    return db.query(Doctor).filter_by(user_id=doctor_user_id).one()
-
-
-@router.post("/doctors/{doctor_user_id}/reject", response_model=AdminDoctorPublic)
-def admin_reject_doctor(doctor_user_id: int, payload: dict, current_admin: Admin = Depends(require_current_admin),
-                        db: Session = Depends(get_db)):
-    admin_organization_action("doctor", doctor_user_id, {"action": "REJECT", "reason": payload.get("reason")}, current_admin, db)
-    return db.query(Doctor).filter_by(user_id=doctor_user_id).one()
-
-
 @router.get("/organizations/pending")
 def admin_pending_organizations(
     current_admin: Admin = Depends(require_current_admin),
@@ -305,7 +273,12 @@ def admin_pending_organizations(
                 "vritan_id": g.vritan_id,
                 "status": g.verification_status,
                 "jurisdiction": f"{g.jurisdiction_level} - {g.jurisdiction_region}",
+                "authority_level": g.authority_level,
+                "state": g.state,
+                "district": g.district,
+                "gov_employee_id": g.gov_employee_id,
                 "officer": g.authorized_officer_name,
+                "designation": g.designation,
                 "docs": {
                     "gov_id_card": g.gov_id_card_url,
                     "authorization_letter": g.gov_authorization_letter_url,
@@ -458,6 +431,16 @@ def admin_organization_action(
     if action in {"APPROVE", "REACTIVATE"}:
         if kind != "branch" and user and applicant_verification_pending(db, user):
             raise HTTPException(409, "The applicant must complete required email and phone verification before approval.")
+        if kind == "government":
+            from services.surveillance_privacy import has_government_evidence
+
+            if not has_government_evidence(target):
+                raise HTTPException(409, "Government identification and authorization evidence are required before approval.")
+            level = (target.authority_level or "").title()
+            if (level not in {"National", "State", "District"} or level != target.jurisdiction_level
+                    or target.country != "India" or (level != "National" and not target.state)
+                    or (level == "District" and not target.district)):
+                raise HTTPException(409, "A valid assigned jurisdiction is required before approval.")
 
     previous = target.verification_status
     target.verification_status = next_state
@@ -549,6 +532,8 @@ def admin_get_verification_document(
         "doctor": (Doctor.verification_document_url, Doctor.user_id, "verification_documents"),
         "doctor_identity": (Doctor.identity_proof_url, Doctor.user_id, "verification_documents"),
         "lab": (Laboratory.verification_document_url, Laboratory.id, "verification_documents"),
+        "government_identity": (GovernmentAuthority.gov_id_card_url, GovernmentAuthority.id, "verification_documents"),
+        "government_authorization": (GovernmentAuthority.gov_authorization_letter_url, GovernmentAuthority.id, "verification_documents"),
         "hospital": (HospitalDocument.document_url, HospitalDocument.id, "hospital_documents"),
     }
     if entity_type.startswith("registration:"):

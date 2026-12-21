@@ -33,7 +33,6 @@ function DoctorCreatePrescription() {
   const [medicineSuggestions, setMedicineSuggestions] = useState({});
   const suggestionCacheRef = useRef(new Map());
   const suggestionTimersRef = useRef({});
-  const [accessTimer, setAccessTimer] = useState(null);
 
   useEffect(() => {
     async function fetchPatientData() {

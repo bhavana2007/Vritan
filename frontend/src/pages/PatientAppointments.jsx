@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import AppointmentWizard from '../components/appointments/AppointmentWizard';
 import MyAppointments from '../components/appointments/MyAppointments';

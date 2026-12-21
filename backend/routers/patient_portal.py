@@ -88,10 +88,6 @@ def add_profile(
 
 # --- Profile ---
 
-@router.get("/me")
-def get_me(patient: Patient = Depends(get_active_patient)):
-    return patient
-
 # --- Dashboard ---
 
 @router.get("/dashboard-summary")
@@ -716,6 +712,10 @@ def get_telemedicine_doctors(db: Session = Depends(get_db), current_user: User =
 @router.get("/appointments/doctors/{doctor_id}/slots")
 def get_slots(doctor_id: int, date: str, db: Session = Depends(get_db), current_user: User = Depends(require_patient),
               branch_id: int | None = None):
+    from org_models import BranchDoctorAffiliation
+    from routers.appointments import get_available_slots
+    from services.clinician_schedule import override_allows, schedule_override
+
     try:
         target_date = datetime.strptime(date, "%Y-%m-%d").date()
     except ValueError:
@@ -725,121 +725,43 @@ def get_slots(doctor_id: int, date: str, db: Session = Depends(get_db), current_
     if not db.query(Doctor.user_id).filter(Doctor.user_id == doctor_id,
                                            Doctor.is_verified.is_(True)).with_for_update().first():
         return []
-    
-    # Check if slots exist for this doctor on this date
-    slot_query = db.query(AppointmentSlot).filter(
-        AppointmentSlot.doctor_id == doctor_id,
-        AppointmentSlot.date == target_date,
+
+    active_branches = {entry.branch_id for entry in db.query(BranchDoctorAffiliation).join(
+        Branch, Branch.id == BranchDoctorAffiliation.branch_id,
+    ).filter(
+        BranchDoctorAffiliation.doctor_id == doctor_id, BranchDoctorAffiliation.status == "ACTIVE",
+        BranchDoctorAffiliation.is_deleted.is_(False), Branch.status == "ACTIVE", Branch.is_deleted.is_(False),
+    )}
+    if branch_id is not None and branch_id not in active_branches:
+        return []
+    existing_slots = db.query(AppointmentSlot).filter(
+        AppointmentSlot.doctor_id == doctor_id, AppointmentSlot.date == target_date,
         AppointmentSlot.is_deleted.is_(False),
-    )
-    existing_slots = slot_query.with_for_update().all()
-    slots = [slot for slot in existing_slots if branch_id is None or slot.branch_id == branch_id]
-    
-    # If no slots exist, we generate availability-driven slots
-    if not slots:
-        from appointment_models import DoctorAvailability, DoctorAvailabilityException
-        from org_models import BranchDoctorAffiliation
-        from datetime import timedelta
-
-        # 1. Check one-off exceptions (leaves/holidays)
-        one_off_exc = db.query(DoctorAvailabilityException).filter(
-            DoctorAvailabilityException.doctor_id == doctor_id,
-            DoctorAvailabilityException.exception_date == target_date,
-            DoctorAvailabilityException.is_deleted.is_(False),
-            DoctorAvailabilityException.is_recurring == False
-        ).first()
-        if one_off_exc:
-            return []  # Doctor is on leave/holiday on this date
-
-        # 2. Check recurring exceptions (e.g. Saturday OFF)
-        recurring_exceptions = db.query(DoctorAvailabilityException).filter(
-            DoctorAvailabilityException.doctor_id == doctor_id,
-            DoctorAvailabilityException.is_deleted.is_(False),
-            DoctorAvailabilityException.is_recurring == True
-        ).all()
-        
-        is_blocked = False
-        for exc in recurring_exceptions:
-            pattern = exc.recurrence_pattern
-            if pattern == "EVERY_SATURDAY" and target_date.weekday() == 5:
-                is_blocked = True
-                break
-            elif pattern == "EVERY_SUNDAY" and target_date.weekday() == 6:
-                is_blocked = True
-                break
-            elif pattern == "EVERY_SECOND_FRIDAY" and target_date.weekday() == 4:
-                if 8 <= target_date.day <= 14:
-                    is_blocked = True
-                    break
-        
-        if is_blocked:
-            return []
-
-        # 3. Get weekday availability
-        day_of_week = target_date.weekday()
-        schedules = db.query(DoctorAvailability).filter(
-            DoctorAvailability.doctor_id == doctor_id,
-            DoctorAvailability.day_of_week == day_of_week,
-            DoctorAvailability.is_deleted.is_(False),
-        )
-        if branch_id is not None:
-            schedules = schedules.filter(DoctorAvailability.branch_id == branch_id)
-        availabilities = schedules.all()
-
-        # Resolve branch ID and check branch status
-        affiliations = db.query(BranchDoctorAffiliation).filter(
-            BranchDoctorAffiliation.doctor_id == doctor_id,
-            BranchDoctorAffiliation.status == "ACTIVE",
-            BranchDoctorAffiliation.is_deleted.is_(False),
-        )
-        if branch_id is not None:
-            affiliations = affiliations.filter(BranchDoctorAffiliation.branch_id == branch_id)
-        affiliation = affiliations.first()
-        if branch_id is not None and affiliation is None:
-            return []
-        branch_id = affiliation.branch_id if affiliation else None
-        
-        if branch_id:
-            from org_models import Branch
-            branch = db.query(Branch).filter(Branch.id == branch_id).first()
-            if not branch or branch.status != "ACTIVE":
-                return [] # Block slots if branch is not active
-
-        if availabilities:
-            reserved_times = [(slot_time(target_date, slot.start_time), slot_time(target_date, slot.end_time))
-                              for slot in existing_slots]
-            for avail in availabilities:
-                start_dt = datetime.strptime(avail.start_time, "%H:%M")
-                end_dt = datetime.strptime(avail.end_time, "%H:%M")
-                duration = avail.slot_duration_minutes or 30
-                if duration < 1:
-                    continue
-                
-                curr_dt = start_dt
-                while curr_dt + timedelta(minutes=duration) <= end_dt:
-                    slot_start = curr_dt.strftime("%H:%M")
-                    slot_end = (curr_dt + timedelta(minutes=duration)).strftime("%H:%M")
-                    start = slot_time(target_date, slot_start)
-                    end = slot_time(target_date, slot_end)
-                    if not any(first and last and first < end and start < last for first, last in reserved_times):
-                        reserved_times.append((start, end))
-                        db.add(AppointmentSlot(doctor_id=doctor_id, branch_id=branch_id, date=target_date,
-                                               start_time=slot_start,
-                                               end_time=slot_end,
-                                               status="AVAILABLE"))
-                    curr_dt += timedelta(minutes=duration)
-            db.commit()
-        # Re-fetch generated slots
-        slots = slot_query.filter(AppointmentSlot.branch_id == branch_id).all()
-        
-    result = []
-    for s in slots:
-        result.append({
-            "id": s.id,
-            "time": start.strftime("%I:%M %p") if (start := slot_time(s.date, s.start_time)) else s.start_time,
-            "available": s.status == "AVAILABLE"
-        })
-    return result
+    ).with_for_update().all()
+    namespace = "independent" if branch_id is None and not active_branches else None
+    generated = []
+    for candidate in get_available_slots(doctor_id, target_date, db, current_user, branch_id, namespace):
+        scope = candidate["branch_id"]
+        if scope is not None and scope not in active_branches:
+            continue
+        start, end = candidate["start_time"], candidate["end_time"]
+        if any(slot.start_time < end and start < slot.end_time for slot in existing_slots):
+            continue
+        slot = AppointmentSlot(doctor_id=doctor_id, branch_id=scope, date=target_date,
+                               start_time=start, end_time=end, status="AVAILABLE")
+        generated.append(slot)
+        existing_slots.append(slot)
+    if generated:
+        db.add_all(generated)
+        db.commit()
+    override = schedule_override(db, doctor_id, target_date)
+    return [
+        {"id": slot.id, "time": start.strftime("%I:%M %p") if (start := slot_time(slot.date, slot.start_time)) else slot.start_time,
+         "available": slot.status == "AVAILABLE", "branch_id": slot.branch_id}
+        for slot in sorted(existing_slots, key=lambda entry: (entry.start_time, entry.id))
+        if (slot.branch_id == branch_id if branch_id is not None else slot.branch_id is None or slot.branch_id in active_branches)
+        and override_allows(override, slot.start_time, slot.end_time)
+    ]
 
 from pydantic import BaseModel
 
@@ -866,6 +788,9 @@ def book_appointment(req: BookAppointmentRequest, db: Session = Depends(get_db),
     else:
         raise HTTPException(status_code=400, detail="Invalid appointment_type")
 
+    from services.clinician_schedule import ensure_slot_clear
+
+    db.query(Doctor.user_id).filter(Doctor.user_id == req.doctor_id).with_for_update().first()
     slot = db.query(AppointmentSlot).filter(
         AppointmentSlot.id == req.slot_id,
         AppointmentSlot.doctor_id == req.doctor_id,
@@ -880,6 +805,7 @@ def book_appointment(req: BookAppointmentRequest, db: Session = Depends(get_db),
         raise HTTPException(status_code=400, detail="Invalid appointment slot time.")
     if slot.date.isoformat() != req.date or slot_time(slot.date, req.time) != start or slot.branch_id != req.branch_id:
         raise HTTPException(status_code=409, detail="The slot no longer matches the requested date, time, or branch.")
+    ensure_slot_clear(db, req.doctor_id, slot.date, slot.start_time, slot.end_time, slot_id=slot.id)
 
     from services.appointment_discovery import check_duplicate_patient_booking
 

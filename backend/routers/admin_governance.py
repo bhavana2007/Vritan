@@ -557,7 +557,7 @@ def _compute_integration_snapshot(db: Session) -> dict:
     from services.ocr_service import _ocr_api_key
     from services.private_files import check_storage
     from firebase_config import initialize_firebase, patient_auth_mode
-    from settings import app_environment, full_staging_enabled, hosted, upload_workspace
+    from settings import app_environment, full_staging_enabled, hosted, storage_provider, upload_workspace
 
     usage = get_provider_usage_summary()
     events = get_integration_events()
@@ -642,7 +642,7 @@ def _compute_integration_snapshot(db: Session) -> dict:
     # 7. Private file storage availability
     storage_ok = True
     storage_err = None
-    storage_mode = "s3" if hosted() else "local_private"
+    storage_mode = storage_provider() if hosted() else "local_private"
     try:
         if hosted():
             check_storage()

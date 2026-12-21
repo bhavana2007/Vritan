@@ -94,6 +94,16 @@ def upload_profile_image(
 @router.put("/patient")
 def update_patient_profile(
     address: str | None = Form(default=None),
+    country: str | None = Form(default=None),
+    state: str | None = Form(default=None),
+    district: str | None = Form(default=None),
+    mandal: str | None = Form(default=None),
+    city: str | None = Form(default=None),
+    municipality: str | None = Form(default=None),
+    ward: str | None = Form(default=None),
+    pin_code: str | None = Form(default=None),
+    urban_rural: str | None = Form(default=None),
+    geo_location_id: int | None = Form(default=None),
     emergency_contact: str | None = Form(default=None),
     aadhaar_number: str | None = Form(default=None),
     insurance_provider: str | None = Form(default=None),
@@ -108,7 +118,15 @@ def update_patient_profile(
     if not patient:
         raise HTTPException(status_code=404, detail="Patient profile not found")
         
-    if address is not None: patient.address = address
+    if any(v is not None for v in (address, country, state, district, mandal, city, municipality, ward, pin_code, urban_rural, geo_location_id)):
+        from services.geo_registry import record_patient_address_change
+        record_patient_address_change(
+            db, patient,
+            country=country, state=state, district=district, mandal=mandal,
+            city=city, municipality=municipality, ward=ward, pin_code=pin_code,
+            address_line=address, urban_rural=urban_rural,
+            geo_location_id=geo_location_id, updated_by_user_id=user.id,
+        )
     if emergency_contact is not None: patient.emergency_contact = emergency_contact
     if aadhaar_number is not None: patient.aadhaar_number = aadhaar_number
     if insurance_provider is not None: patient.insurance_provider = insurance_provider

@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS account_identities (
 	id INTEGER NOT NULL AUTO_INCREMENT, 
 	name VARCHAR(100), 
 	suspended BOOL NOT NULL, 
-	created_at DATETIME NOT NULL DEFAULT now(), 
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS account_role_evidence (
 	identity_id INTEGER NOT NULL, 
 	`role` VARCHAR(50) NOT NULL, 
 	reference VARCHAR(255) NOT NULL, 
-	created_at DATETIME NOT NULL DEFAULT now(), 
+	created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, 
 	PRIMARY KEY (id), 
 	FOREIGN KEY(identity_id) REFERENCES account_identities (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -73,7 +73,7 @@ CREATE TABLE IF NOT EXISTS account_sessions (
 	FOREIGN KEY(identity_id) REFERENCES account_identities (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-CREATE INDEX IF NOT EXISTS ix_account_sessions_identity_id ON account_sessions (identity_id);
+CREATE INDEX ix_account_sessions_identity_id ON account_sessions (identity_id);
 
 CREATE TABLE IF NOT EXISTS admin_google_credentials (
 	admin_id INTEGER NOT NULL, 

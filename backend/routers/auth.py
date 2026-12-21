@@ -2012,8 +2012,7 @@ def _register_hospital(payload: dict, db: Session, documents: dict, authorizatio
         except Exception as e:
             local_debug(f"Hospital registration email failed ({type(e).__name__})")
 
-        import time
-        app_id = f"VR-APP-{time.strftime('%Y')}-{org.id:06d}"
+        app_id = f"VR-APP-{org.organization_uid.replace('-', '')[:12].upper()}"
         local_debug(f"[INSTRUMENT] Application ID generated: {app_id}")
         msg = (
             "Registration successful. Please verify email OTP."
@@ -2172,12 +2171,28 @@ def register_pharmacy(payload: dict, db: Session = Depends(get_db), x_account_au
 def register_gov_authority(payload: dict, db: Session = Depends(get_db), x_account_authorization: str | None = Header(None)):
     """Register Government Health Authority for anonymized public health analytics."""
     agency_name = str(payload.get("agency_name") or "").strip()
-    jurisdiction_level = str(payload.get("jurisdiction_level") or "National").strip() or "National"
-    jurisdiction_region = str(payload.get("jurisdiction_region") or "India").strip() or "India"
+    authority_level = str(payload.get("jurisdiction_level") or "").strip().title()
+    if authority_level not in {"National", "State", "District"}:
+        raise HTTPException(422, "Select a valid jurisdiction level")
+    country = str(payload.get("country") or "India").strip() or "India"
+    state = str(payload.get("state") or "").strip() or None
+    district = str(payload.get("district") or "").strip() or None
+    jurisdiction_region = str(payload.get("jurisdiction_region") or state or "India").strip() or "India"
+    if country.casefold() != "india":
+        raise HTTPException(422, "An assigned India jurisdiction is required")
+    country = "India"
+    state = None if authority_level == "National" else state
+    district = district if authority_level == "District" else None
+    if authority_level == "State" and not state:
+        raise HTTPException(status_code=422, detail="State jurisdiction requires selecting or entering the assigned state")
+    if authority_level == "District" and (not state or not district):
+        raise HTTPException(status_code=422, detail="District health office registration requires both state and district")
+
     official_email = str(payload.get("official_email") or "").strip().lower()
     official_phone = payload.get("official_phone")
-    authorized_officer_name = payload.get("authorized_officer_name")
-    designation = payload.get("designation")
+    authorized_officer_name = str(payload.get("authorized_officer_name") or "").strip()
+    designation = str(payload.get("designation") or "").strip()
+    gov_employee_id = str(payload.get("gov_employee_id") or "").strip() or None
     password = payload.get("password")
     identity = enrollment_identity(db, x_account_authorization, "government_authority")
     if identity:
@@ -2185,11 +2200,15 @@ def register_gov_authority(payload: dict, db: Session = Depends(get_db), x_accou
             db, identity, authorized_officer_name, official_email, official_phone, expected_role="government_authority",
         )
         _require_application_evidence(db, identity, "government_authority")
-        if not designation or not payload.get("jurisdiction_region"):
+        if not designation or not jurisdiction_region:
             raise HTTPException(422, "Provide the officer designation and jurisdiction")
 
-    if not agency_name or not official_email or (not identity and not password):
-        raise HTTPException(status_code=400, detail="Missing required government registration fields")
+    if not all((agency_name, official_email, authorized_officer_name, designation, gov_employee_id)) or (not identity and not password):
+        raise HTTPException(status_code=422, detail="Provide agency, official contact, officer name, designation and government employee ID")
+    if any(len(value) > 255 for value in (agency_name, official_email, authorized_officer_name, designation)) or any(
+        len(value or "") > 100 for value in (gov_employee_id, state, district, jurisdiction_region)
+    ):
+        raise HTTPException(status_code=422, detail="Government registration fields exceed the supported length")
     if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", official_email):
         raise HTTPException(status_code=422, detail="Provide a valid official email address")
     if not identity and len(str(password)) < 8:
@@ -2216,12 +2235,17 @@ def register_gov_authority(payload: dict, db: Session = Depends(get_db), x_accou
             user_id=user.id,
             vritan_id=vritan_gov_id,
             agency_name=agency_name,
-            jurisdiction_level=jurisdiction_level,
+            authority_level=authority_level,
+            country=country,
+            jurisdiction_level=authority_level,
             jurisdiction_region=jurisdiction_region,
+            state=state,
+            district=district,
             official_email=official_email,
             official_phone=official_phone,
-            authorized_officer_name=(str(authorized_officer_name or "").strip() or "Authorized Officer"),
-            designation=(str(designation or "").strip() or "Health Officer"),
+            authorized_officer_name=authorized_officer_name,
+            designation=designation,
+            gov_employee_id=gov_employee_id,
             verification_status="PENDING_EMAIL_VERIFICATION",
             is_active=False
         )
@@ -2255,7 +2279,11 @@ def register_gov_authority(payload: dict, db: Session = Depends(get_db), x_accou
     return {
         "message": msg,
         "vritan_id": vritan_gov_id,
-        "jurisdiction": f"{jurisdiction_level} - {jurisdiction_region}",
+        "jurisdiction": f"{authority_level} - {jurisdiction_region}",
+        "evidence_upload_token": create_access_token(
+            user_id=user.id, role="gov_evidence", email=None, mobile=None, is_verified=False,
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=20),
+        ),
         "email": official_email,
         "status": "PENDING_EMAIL_VERIFICATION",
         "email_sent": bool(otp_status.get("email_sent")),
@@ -2263,6 +2291,40 @@ def register_gov_authority(payload: dict, db: Session = Depends(get_db), x_accou
         "email_error_code": otp_status.get("email_error_code"),
         "retry_after": otp_status.get("retry_after"),
     }
+
+
+@router.post("/register-gov-authority/evidence")
+def upload_gov_authority_evidence(
+    evidence_upload_token: str = Form(...),
+    gov_id_card: UploadFile = File(...),
+    authorization_letter: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """Attach official government ID card and authorization letter to a pending authority application."""
+    try:
+        claims = decode_access_token(evidence_upload_token)
+        if claims["role"] != "gov_evidence":
+            raise ValueError
+        user_id = int(claims["sub"])
+    except (InvalidTokenError, KeyError, ValueError):
+        raise HTTPException(status_code=403, detail="Invalid or expired government evidence submission token") from None
+    gov = db.query(GovernmentAuthority).filter_by(user_id=user_id).with_for_update().first()
+    if not gov or gov.verification_status not in {"PENDING_EMAIL_VERIFICATION", "PENDING_ADMIN_APPROVAL"}:
+        raise HTTPException(status_code=404, detail="Pending government authority application not found")
+    if gov.gov_id_card_url and gov.gov_authorization_letter_url:
+        return {"message": "Government identification and authorization evidence attached.", "vritan_id": gov.vritan_id}
+    references = []
+    try:
+        for document in (gov_id_card, authorization_letter):
+            references.append(store_upload(document.file, _safe_upload_extension(document.filename), "verification_documents"))
+        gov.gov_id_card_url, gov.gov_authorization_letter_url = references
+        db.commit()
+    except Exception:
+        db.rollback()
+        for reference in references:
+            discard_upload(reference, "verification_documents")
+        raise
+    return {"message": "Government identification and authorization evidence attached.", "vritan_id": gov.vritan_id}
 
 
 @router.post("/test-email")
@@ -2547,6 +2609,8 @@ def verify_email(token: str = Query(...), db: Session = Depends(get_db)):
 
     user = db.query(UserModel).filter(UserModel.id == verif_token.user_id).first()
     if user:
+        if user.role != "patient":
+            user.verification_status = "PENDING_ADMIN_APPROVAL"
         if user.role == "doctor" and user.doctor:
             user.doctor.verification_status = "PENDING_ADMIN_VERIFICATION"
         elif user.role == "hospital_admin":
@@ -2937,7 +3001,7 @@ def patient_firebase_login(payload: PatientFirebaseLoginRequest, response: Respo
 
 @router.get("/doctor/me", response_model=DoctorProfile)
 def doctor_me(current_user: UserModel = Depends(_current_user_from_token)):
-    return _require_current_doctor(current_user)
+    return _require_verified_doctor(current_user)
 
 
 @router.get("/doctor/dashboard-stats")
@@ -4650,13 +4714,9 @@ def validate_email_availability(
     if not membership:
         return {"available": True, "message": "Email is available (prior incomplete registration will be cleaned up)"}
 
-    # Fetch org name for helpful message
-    from org_models import Organization
-    org = db.query(Organization).filter(Organization.id == membership.organization_id).first()
-    org_name = org.name if org else f"organization #{membership.organization_id}"
     return {
         "available": False,
-        "message": f'This email is already the administrator of "{org_name}". Please use a different email address.'
+        "message": "This email is already registered with an existing organization. Please use a different email address or sign in.",
     }
 
 
@@ -4726,68 +4786,336 @@ def validate_reg_number_availability(
 
 
 # ─────────────────────────────────────────────────────────────
-# APPLICATION STATUS (public, by Application ID)
+# APPLICATION STATUS (public, non-enumerable with ownership proof)
 # ─────────────────────────────────────────────────────────────
 
-@router.get("/application-status")
-def get_application_status(
-    app_id: str = Query(..., description="Application ID in the format VR-APP-YYYY-NNNNNN"),
-    db: Session = Depends(get_db)
-):
-    """
-    Public endpoint: returns registration status for an Application ID.
-    Application IDs are in the format VR-APP-{year}-{org_id:06d}.
-    No authentication required, no sensitive data exposed.
-    """
-    from org_models import Organization, HospitalVerificationHistory
-    import re
+class ApplicationStatusLookup(BaseModel):
+    app_id: str = Field(min_length=6, max_length=64)
+    email: str | None = Field(default=None, max_length=255)
+    otp: str | None = Field(default=None, max_length=12)
 
-    # Parse org_id from the application ID
-    match = re.match(r"VR-APP-\d{4}-(\d+)", str(app_id or "").strip().upper())
-    if not match:
+
+class ApplicationStatusOtpRequest(BaseModel):
+    app_id: str = Field(min_length=6, max_length=64)
+    email: str = Field(min_length=3, max_length=255)
+
+
+_APP_STATUS_LIMIT_LOCK = threading.Lock()
+_APP_STATUS_OTP_REQUESTS: dict[str, list[float]] = {}
+_APP_STATUS_IP_REQUESTS: dict[str, list[float]] = {}
+_APP_STATUS_VERIFY_FAILURES: dict[str, list[float]] = {}
+
+
+def clear_application_status_rate_limits() -> None:
+    """Clear in-memory application-status throttling state (used by tests)."""
+    with _APP_STATUS_LIMIT_LOCK:
+        _APP_STATUS_OTP_REQUESTS.clear()
+        _APP_STATUS_IP_REQUESTS.clear()
+        _APP_STATUS_VERIFY_FAILURES.clear()
+
+
+def _client_ip_key(request: Request | None) -> str:
+    if request and request.client and request.client.host:
+        return str(request.client.host)
+    return "unknown"
+
+
+def _enforce_app_status_request_rate_limit(client_ip: str, app_id: str) -> None:
+    import math
+    now = time.monotonic()
+    hour_ago = now - 3600.0
+    fifteen_min_ago = now - 900.0
+    key = f"{client_ip}|{app_id}"
+    with _APP_STATUS_LIMIT_LOCK:
+        ip_hist = [ts for ts in _APP_STATUS_IP_REQUESTS.get(client_ip, []) if ts >= fifteen_min_ago]
+        if len(ip_hist) >= 20:
+            delay = max(1, math.ceil(ip_hist[0] + 900.0 - now))
+            _APP_STATUS_IP_REQUESTS[client_ip] = ip_hist
+            raise HTTPException(
+                status_code=429,
+                detail="Too many verification code requests from this network. Try again later.",
+                headers={"Retry-After": str(delay)},
+            )
+        hist = [ts for ts in _APP_STATUS_OTP_REQUESTS.get(key, []) if ts >= hour_ago]
+        if hist:
+            wait_seconds = 60.0 - (now - hist[-1])
+            if wait_seconds > 0:
+                delay = math.ceil(wait_seconds)
+                _APP_STATUS_OTP_REQUESTS[key] = hist
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Wait {delay} seconds before requesting another code.",
+                    headers={"Retry-After": str(delay)},
+                )
+            if len(hist) >= 4:
+                delay = max(1, math.ceil(hist[0] + 3600.0 - now))
+                _APP_STATUS_OTP_REQUESTS[key] = hist
+                raise HTTPException(
+                    status_code=429,
+                    detail="Code request limit reached. Try again later.",
+                    headers={"Retry-After": str(delay)},
+                )
+        hist.append(now)
+        ip_hist.append(now)
+        _APP_STATUS_OTP_REQUESTS[key] = hist
+        _APP_STATUS_IP_REQUESTS[client_ip] = ip_hist
+
+
+def _enforce_app_status_verify_rate_limit(client_ip: str, app_id: str) -> None:
+    import math
+    now = time.monotonic()
+    window_start = now - 900.0
+    key = f"{client_ip}|{app_id}"
+    with _APP_STATUS_LIMIT_LOCK:
+        hist = [ts for ts in _APP_STATUS_VERIFY_FAILURES.get(key, []) if ts >= window_start]
+        _APP_STATUS_VERIFY_FAILURES[key] = hist
+        if len(hist) >= 10:
+            delay = max(1, math.ceil(hist[0] + 900.0 - now))
+            raise HTTPException(
+                status_code=429,
+                detail=f"Too many failed verification attempts. Try again in {delay} seconds.",
+                headers={"Retry-After": str(delay)},
+            )
+
+
+def _record_app_status_verify_failure(client_ip: str, app_id: str) -> None:
+    now = time.monotonic()
+    window_start = now - 900.0
+    key = f"{client_ip}|{app_id}"
+    with _APP_STATUS_LIMIT_LOCK:
+        hist = [ts for ts in _APP_STATUS_VERIFY_FAILURES.get(key, []) if ts >= window_start]
+        hist.append(now)
+        _APP_STATUS_VERIFY_FAILURES[key] = hist
+
+
+def _clear_app_status_verify_failures(client_ip: str, app_id: str) -> None:
+    key = f"{client_ip}|{app_id}"
+    with _APP_STATUS_LIMIT_LOCK:
+        _APP_STATUS_VERIFY_FAILURES.pop(key, None)
+
+
+def _find_organization_for_status(app_id: str, db: Session):
+    from org_models import Organization
+
+    opaque_match = re.fullmatch(r"VR-APP-([A-F0-9]{12,32})", app_id)
+    legacy_match = re.fullmatch(r"VR-APP-\d{4}-(\d{1,9})", app_id)
+    if not opaque_match and not legacy_match:
         raise HTTPException(
             status_code=400,
-            detail="Invalid Application ID format. Expected: VR-APP-YYYY-NNNNNN"
+            detail="Invalid Application ID format. Expected: VR-APP-XXXXXXXXXXXX",
         )
-    org_id = int(match.group(1))
 
-    org = db.query(Organization).filter(Organization.id == org_id).first()
-    if not org:
+    org = None
+    if opaque_match:
+        hex_prefix = opaque_match.group(1)
+        normalized_uid = func.upper(func.replace(Organization.organization_uid, "-", ""))
+        matches = db.query(Organization).filter(
+            normalized_uid.like(f"{hex_prefix}%"),
+            Organization.is_deleted.is_(False),
+        ).limit(2).all()
+        if len(matches) == 1:
+            org = matches[0]
+    elif legacy_match:
+        org_id = int(legacy_match.group(1))
+        org = db.query(Organization).filter(
+            Organization.id == org_id,
+            Organization.is_deleted.is_(False),
+        ).first()
+    return org, opaque_match, legacy_match
+
+
+def _resolve_org_otp_owner(org, matched_email: str, db: Session):
+    from org_models import OrganizationMembership
+
+    memberships = db.query(OrganizationMembership).filter(
+        OrganizationMembership.organization_id == org.id,
+        OrganizationMembership.is_deleted.is_(False),
+    ).order_by(OrganizationMembership.id.asc()).all()
+    admin_first = sorted(memberships, key=lambda m: 0 if (m.role or "").lower() == "admin" else 1)
+    candidates = [db.get(UserModel, m.user_id) for m in admin_first]
+    candidates = [u for u in candidates if u is not None]
+    for candidate in candidates:
+        if candidate.email and secrets.compare_digest(candidate.email.strip().lower(), matched_email):
+            return candidate
+    if candidates:
+        return candidates[0]
+    return db.query(UserModel).filter(func.lower(UserModel.email) == matched_email).order_by(UserModel.id.desc()).first()
+
+
+def _session_owns_org(
+    authorization: str | None,
+    x_account_authorization: str | None,
+    org,
+    db: Session,
+) -> bool:
+    from org_models import OrganizationMembership
+    from services.governance import require_current_admin, require_enabled_user
+    from services.identity import require_session
+
+    def current_owners():
+        return db.query(OrganizationMembership.user_id).join(UserModel, UserModel.id == OrganizationMembership.user_id).filter(
+            OrganizationMembership.organization_id == org.id,
+            OrganizationMembership.role == "admin",
+            OrganizationMembership.status == "ACTIVE",
+            OrganizationMembership.is_deleted.is_(False),
+            UserModel.role == "hospital_admin",
+            ~func.coalesce(func.upper(UserModel.verification_status), "").in_(
+                ("SUSPENDED", "REVOKED", "REJECTED")
+            ),
+        )
+
+    for raw_header in (authorization, x_account_authorization):
+        if not raw_header or not raw_header.lower().startswith("bearer "):
+            continue
+        token = raw_header.split(" ", 1)[1].strip()
+        if not token:
+            continue
+        try:
+            claims = decode_access_token(token)
+            role = claims.get("role")
+            sub_id = int(claims.get("sub", ""))
+            if role == "admin":
+                require_current_admin(raw_header, db)
+                return True
+            elif org and role == "hospital_admin":
+                if current_owners().filter(OrganizationMembership.user_id == sub_id).first() is not None:
+                    require_enabled_user(db, sub_id, claims)
+                    return True
+            elif org and role == "account" and claims.get("sid"):
+                sess = require_session(db, claims)
+                member = current_owners().join(
+                    IdentityRole, IdentityRole.user_id == OrganizationMembership.user_id,
+                ).filter(IdentityRole.identity_id == sess.identity_id).first()
+                if member is not None:
+                    require_enabled_user(db, member.user_id)
+                    return True
+        except (InvalidTokenError, HTTPException, TypeError, ValueError):
+            continue
+    return False
+
+
+def _application_status_lookup(
+    app_id_raw: str,
+    email_raw: str | None,
+    otp_raw: str | None,
+    authorization: str | None,
+    x_account_authorization: str | None,
+    request: Request | None,
+    db: Session,
+) -> dict:
+    from org_models import HospitalVerificationHistory
+
+    app_id = str(app_id_raw or "").strip().upper()
+    org, _, legacy_match = _find_organization_for_status(app_id, db)
+
+    supplied_email = str(email_raw or "").strip().lower()
+    supplied_otp = str(otp_raw or "").strip()
+    client_ip = _client_ip_key(request)
+
+    has_session_proof = _session_owns_org(authorization, x_account_authorization, org, db)
+    has_proof = has_session_proof
+    proof_method = "session" if has_session_proof else None
+
+    # Matching an email address alone must never unlock applicant details.
+    if not has_proof and ((supplied_email and not supplied_otp) or (supplied_otp and not supplied_email)):
+        raise HTTPException(
+            status_code=403,
+            detail="Verify ownership with your registered official email and 6-digit verification code, or sign in with your applicant account.",
+        )
+
+    if not has_proof and supplied_email and supplied_otp:
+        if not re.fullmatch(r"[0-9]{6}", supplied_otp):
+            raise HTTPException(status_code=400, detail="Enter a 6-digit verification code.")
+        _enforce_app_status_verify_rate_limit(client_ip, app_id)
+
+        email_matched = False
+        owner_user = None
+        if org:
+            known_emails = {
+                str(value).strip().lower()
+                for value in (org.official_email, org.representative_email, org.email)
+                if value
+            }
+            email_matched = any(secrets.compare_digest(supplied_email, candidate) for candidate in known_emails)
+            if email_matched:
+                owner_user = _resolve_org_otp_owner(org, supplied_email, db)
+
+        verified_otp = False
+        if org and email_matched and owner_user:
+            from services import otp_service
+            try:
+                otp_service.verify_application_status_otp(db, org, owner_user, supplied_email, supplied_otp)
+                verified_otp = True
+            except HTTPException:
+                verified_otp = False
+
+        if not verified_otp:
+            _record_app_status_verify_failure(client_ip, app_id)
+            raise HTTPException(
+                status_code=401,
+                detail="Application verification failed. Check your Application ID, registered email, and verification code.",
+            )
+
+        _clear_app_status_verify_failures(client_ip, app_id)
+        has_proof = True
+        proof_method = "email_otp"
+
+    # Never allow unauthenticated enumeration of predictable legacy sequential IDs.
+    if not org or (legacy_match and not has_proof):
         raise HTTPException(
             status_code=404,
-            detail="Application not found. Please check your Application ID."
+            detail="Application not found or verification details do not match.",
         )
-
-    # Fetch verification history for status timeline
-    history = db.query(HospitalVerificationHistory).filter(
-        HospitalVerificationHistory.organization_id == org_id
-    ).order_by(HospitalVerificationHistory.id.asc()).all()
 
     status_display_map = {
         "PENDING_EMAIL_VERIFICATION": "Email Verification Pending",
         "PENDING_ADMIN_VERIFICATION": "Under Review",
         "PENDING_ADMIN_APPROVAL": "Under Review",
+        "UNDER_REVIEW": "Under Review",
         "APPROVED": "Approved",
+        "VERIFIED": "Approved",
         "REJECTED": "Rejected",
         "SUSPENDED": "Suspended",
+        "RESUBMISSION_REQUIRED": "Additional Documents Required",
         "REQUEST_DOCS": "Additional Documents Required",
     }
 
     current_status = org.verification_status or "PENDING_EMAIL_VERIFICATION"
-    display_status = status_display_map.get(current_status.upper(), current_status)
+    normalized_status = current_status.upper()
+    display_status = status_display_map.get(normalized_status, current_status)
+    message = (
+        "Your application is under review. This typically takes 2–5 business days."
+        if normalized_status in ("PENDING_ADMIN_VERIFICATION", "PENDING_ADMIN_APPROVAL", "UNDER_REVIEW", "PENDING_EMAIL_VERIFICATION")
+        else "Your organization has been approved! Check your email for login instructions."
+        if normalized_status in ("APPROVED", "VERIFIED")
+        else "Your application requires attention. Please check your registered email."
+    )
+
+    if not has_proof:
+        return {
+            "application_id": app_id,
+            "status": display_status,
+            "status_code": current_status,
+            "message": message,
+            "proof_required": True,
+            "otp_required": True,
+        }
+
+    history = db.query(HospitalVerificationHistory).filter(
+        HospitalVerificationHistory.organization_id == org.id
+    ).order_by(HospitalVerificationHistory.id.asc()).all()
 
     status_timeline = []
-    # Always add submitted
     submitted_at = None
-    if hasattr(org, 'created_at') and org.created_at:
-        submitted_at = org.created_at.isoformat() if org.created_at else None
+    if hasattr(org, "created_at") and org.created_at:
+        submitted_at = org.created_at.isoformat()
         status_timeline.append({"status": "Submitted", "timestamp": submitted_at, "note": "Application received"})
 
     for h in history:
         status_timeline.append({
-            "status": status_display_map.get(h.to_status.upper(), h.to_status),
-            "timestamp": h.created_at.isoformat() if hasattr(h, 'created_at') and h.created_at else None,
-            "note": h.admin_notes or ""
+            "status": status_display_map.get((h.to_status or "").upper(), h.to_status),
+            "timestamp": h.created_at.isoformat() if hasattr(h, "created_at") and h.created_at else None,
+            "note": "",
         })
 
     return {
@@ -4797,16 +5125,74 @@ def get_application_status(
         "status": display_status,
         "status_code": current_status,
         "submitted_at": submitted_at,
-        "vritan_id": org.vritan_id,
+        "vritan_id": org.vritan_id if normalized_status in ("APPROVED", "VERIFIED") else None,
         "timeline": status_timeline,
-        "message": (
-            "Your application is under review. This typically takes 2–5 business days."
-            if current_status in ("PENDING_ADMIN_VERIFICATION", "PENDING_ADMIN_APPROVAL", "PENDING_EMAIL_VERIFICATION")
-            else "Your organization has been approved! Check your email for login credentials."
-            if current_status == "APPROVED"
-            else "Your application requires attention. Please check your registered email."
-        )
+        "message": message,
+        "proof_required": False,
+        "proof_method": proof_method,
     }
+
+
+@router.post("/application-status/request-otp")
+def request_application_status_otp(
+    payload: ApplicationStatusOtpRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Send a bounded email OTP for application status ownership verification without disclosing ID/email existence."""
+    app_id = str(payload.app_id or "").strip().upper()
+    supplied_email = str(payload.email or "").strip().lower()
+    if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", supplied_email):
+        raise HTTPException(status_code=422, detail="Provide a valid email address.")
+
+    org, _, _ = _find_organization_for_status(app_id, db)
+    _enforce_app_status_request_rate_limit(_client_ip_key(request), app_id)
+
+    if org:
+        known_emails = {
+            str(value).strip().lower()
+            for value in (org.official_email, org.representative_email, org.email)
+            if value
+        }
+        email_matched = any(secrets.compare_digest(supplied_email, candidate) for candidate in known_emails)
+        if email_matched:
+            owner_user = _resolve_org_otp_owner(org, supplied_email, db)
+            if owner_user:
+                from services import otp_service
+                otp_service.request_application_status_otp(db, org, owner_user, supplied_email)
+
+    return {
+        "message": "If an application matching those details exists, a 6-digit verification code has been sent to the registered email.",
+        "otp_sent": True,
+        "expires_in_seconds": 600,
+    }
+
+
+@router.get("/application-status")
+def get_application_status(
+    request: Request,
+    app_id: str = Query(..., description="Application ID"),
+    email: str | None = Query(default=None, description="Registered official email"),
+    authorization: str | None = Header(default=None),
+    x_account_authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    """Public status lookup: exposes limited summary for opaque IDs or full details for authenticated applicant sessions."""
+    return _application_status_lookup(app_id, email, None, authorization, x_account_authorization, request, db)
+
+
+@router.post("/application-status")
+def post_application_status(
+    payload: ApplicationStatusLookup,
+    request: Request,
+    authorization: str | None = Header(default=None),
+    x_account_authorization: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+):
+    """Status lookup requiring an authenticated applicant session or verified email OTP for full disclosure."""
+    return _application_status_lookup(
+        payload.app_id, payload.email, payload.otp, authorization, x_account_authorization, request, db,
+    )
 
 
 # ─────────────────────────────────────────────────────────────

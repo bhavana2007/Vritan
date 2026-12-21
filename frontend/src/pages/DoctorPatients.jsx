@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiClient } from "../api/client";
 import { useAuth } from "../hooks/useAuth";
@@ -15,12 +15,10 @@ function DoctorPatients() {
   const [searching, setSearching] = useState(false);
   const [searchResult, setSearchResult] = useState(null);
   const [searchMsg, setSearchMsg] = useState("");
-  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const fetchPatients = async () => {
       try {
-        setLoading(true);
         // Fetch approved and pending patients
         const [approved, pending] = await Promise.all([
           apiClient.get("/doctor/patients/approved").catch(() => []),
@@ -44,8 +42,6 @@ function DoctorPatients() {
         setPatientsList([...formattedApproved, ...formattedPending]);
       } catch (err) {
         console.error("Failed to load patients:", err);
-      } finally {
-        setLoading(false);
       }
     };
     if (token) {
@@ -72,7 +68,7 @@ function DoctorPatients() {
       } else {
         setSearchMsg("No matching patient record found.");
       }
-    } catch (err) {
+    } catch {
       setSearchMsg("No matching patient record found.");
     } finally {
       setSearching(false);

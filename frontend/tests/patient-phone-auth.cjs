@@ -25,7 +25,8 @@ async function run() {
   const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE, headless: true });
   let step = "initialization";
   try {
-    const context = await browser.newContext();
+    const viewport = process.env.VRITAN_BROWSER_VIEWPORT === "mobile" ? { width: 390, height: 844 } : undefined;
+    const context = await browser.newContext({ viewport });
     await context.route("**/*", (route) => {
       const url = new URL(route.request().url());
       if ([web, api].includes(url.origin)) return route.continue();
@@ -87,6 +88,7 @@ async function run() {
     step = "persisted app session and existing patient login";
     await page.reload();
     assert.equal(await page.evaluate(() => localStorage.getItem("medilocker_token")), firstSession);
+    if (viewport) await page.getByRole("button", { name: "Open sidebar" }).click();
     await page.getByRole("button", { name: "Logout" }).click();
     await page.goto(`${web}/login/patient`);
     await phone.fill(mobile);

@@ -1,0 +1,58 @@
+services:
+  - type: web
+    name: vritan-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /ready
+    autoDeploy: false
+    envVars:
+      - key: VRITAN_HOSTED
+        value: "1"
+      - key: RENDER
+        value: "true"
+      - key: APP_ENV
+        value: "staging"
+      - key: VRITAN_FULL_STAGING
+        value: "1"
+      - key: VRITAN_PATIENT_AUTH_MODE
+        value: "firebase"
+      - key: STORAGE_PROVIDER
+        value: "supabase"
+      - key: EMAIL_TRANSPORT
+        value: "gmail_api"
+      - key: PROXY_HEADERS
+        value: "true"
+      - key: MEDILOCKER_JWT_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_STORAGE_BUCKET
+        sync: false
+      - key: FROM_EMAIL
+        sync: false
+      - key: GMAIL_API_CLIENT_ID
+        sync: false
+      - key: GMAIL_API_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_API_REFRESH_TOKEN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OCR_SPACE_API_KEY
+        sync: false
+      - key: STAGING_TEST_PHONES
+        sync: false
+      - key: STAGING_ENROLLMENT_CODES
+        sync: false

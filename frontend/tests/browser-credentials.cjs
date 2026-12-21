@@ -148,7 +148,8 @@ async function run(executablePath) {
     await page.getByLabel("Corrected email address").fill("corrected@sample.test");
     await page.getByLabel("Registration password").fill(setupPassword);
     await page.getByRole("button", { name: "Update email and request code" }).click();
-    await page.getByText("A verification code was sent to", { exact: false }).waitFor();
+    await page.getByText("A verification code was sent to corrected@sample.test.", { exact: false }).waitFor();
+    await page.getByRole("status").filter({ hasText: "A verification code was sent to your updated email." }).waitFor();
     assert.equal(requests["/correct-verification-email"].new_email, "corrected@sample.test");
     console.log("Browser credential forms passed [" + (executablePath || "bundled Chromium") + "]");
   } finally {

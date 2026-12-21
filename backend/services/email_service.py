@@ -1,5 +1,6 @@
 # backend/services/email_service.py
 
+import base64
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -88,16 +89,28 @@ def _smtp_config() -> dict:
     username = os.getenv("SMTP_EMAIL") or os.getenv("SMTP_USERNAME") or ""
     password = os.getenv("SMTP_PASSWORD") or ""
     from_email = os.getenv("FROM_EMAIL") or username
+    from_name = (os.getenv("FROM_NAME") or "VRITAN").strip()
     mailtrap_inbox = os.getenv("MAILTRAP_SANDBOX_ID", "").strip()
     mailtrap_token = os.getenv("MAILTRAP_SANDBOX_TOKEN", "").strip()
+    resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
+    brevo_api_key = os.getenv("BREVO_API_KEY", "").strip()
+    gmail_client_id = os.getenv("GMAIL_API_CLIENT_ID", "").strip()
+    gmail_client_secret = os.getenv("GMAIL_API_CLIENT_SECRET", "").strip()
+    gmail_refresh_token = os.getenv("GMAIL_API_REFRESH_TOKEN", "").strip()
     return {
         "host": host,
         "port": port,
         "username": username,
         "password": password,
         "from_email": from_email,
+        "from_name": from_name,
         "mailtrap_inbox": mailtrap_inbox,
         "mailtrap_token": mailtrap_token,
+        "resend_api_key": resend_api_key,
+        "brevo_api_key": brevo_api_key,
+        "gmail_client_id": gmail_client_id,
+        "gmail_client_secret": gmail_client_secret,
+        "gmail_refresh_token": gmail_refresh_token,
     }
 
 
@@ -550,15 +563,148 @@ def _reserve_email(addr: str, domain: str, policy: dict) -> EmailDelivery:
     return EmailDelivery()
 
 
+_LIVE_TRANSPORTS = frozenset({"smtp", "resend", "brevo", "gmail_api"})
+_HTTPS_API_TRANSPORTS = frozenset({"resend", "brevo", "gmail_api"})
+
+
+def _build_mime_message(from_email: str, to_email: str, subject: str, html_content: str,
+                        plain_text: str | None = None, message_id: str | None = None) -> MIMEMultipart:
+    msg = MIMEMultipart("alternative")
+    msg["Subject"] = subject
+    msg["From"] = from_email
+    msg["To"] = to_email
+    if message_id:
+        msg["Message-ID"] = message_id
+    if plain_text:
+        msg.attach(MIMEText(plain_text, "plain", "utf-8"))
+    msg.attach(MIMEText(html_content, "html", "utf-8"))
+    return msg
+
+
+def _gmail_access_token(cfg: dict, timeout: tuple[int, int] | int = (3, 8)) -> tuple[str | None, str | None, bool]:
+    """Exchange a configured OAuth2 refresh token for a short-lived Gmail API access token."""
+    try:
+        resp = requests.post(
+            "https://oauth2.googleapis.com/token",
+            data={
+                "client_id": cfg["gmail_client_id"],
+                "client_secret": cfg["gmail_client_secret"],
+                "refresh_token": cfg["gmail_refresh_token"],
+                "grant_type": "refresh_token",
+            },
+            allow_redirects=False,
+            timeout=timeout,
+        )
+    except requests.RequestException:
+        return None, "network_failure", True
+    if resp.status_code in {400, 401, 403}:
+        return None, "authentication_failed", False
+    if resp.status_code >= 500 or resp.status_code == 429:
+        return None, "provider_rejection", True
+    if not resp.ok:
+        return None, "provider_rejection", False
+    try:
+        token = resp.json().get("access_token")
+    except ValueError:
+        return None, "provider_rejection", False
+    if not token:
+        return None, "authentication_failed", False
+    return token, None, False
+
+
+def _send_https_email(transport: str, cfg: dict, to_email: str, subject: str, html_content: str,
+                      plain_text: str | None = None, message_id: str | None = None) -> EmailDelivery:
+    """Send live email via HTTPS APIs compatible with Railway Free/Trial/Hobby outbound firewall rules."""
+    headers_map = {"Message-ID": message_id} if message_id else None
+    try:
+        if transport == "brevo":
+            payload = {
+                "sender": {"email": cfg["from_email"], "name": cfg["from_name"]},
+                "to": [{"email": to_email}],
+                "subject": subject,
+                "htmlContent": html_content,
+                **({"textContent": plain_text} if plain_text else {}),
+                **({"headers": headers_map} if headers_map else {}),
+            }
+            resp = requests.post(
+                "https://api.brevo.com/v3/smtp/email",
+                headers={"api-key": cfg["brevo_api_key"], "Content-Type": "application/json"},
+                json=payload,
+                allow_redirects=False,
+                timeout=(3, 8),
+            )
+        elif transport == "resend":
+            from_header = f"{cfg['from_name']} <{cfg['from_email']}>" if "<" not in cfg["from_email"] else cfg["from_email"]
+            payload = {
+                "from": from_header,
+                "to": [to_email],
+                "subject": subject,
+                "html": html_content,
+                **({"text": plain_text} if plain_text else {}),
+                **({"headers": headers_map} if headers_map else {}),
+            }
+            resp = requests.post(
+                "https://api.resend.com/emails",
+                headers={"Authorization": f"Bearer {cfg['resend_api_key']}", "Content-Type": "application/json"},
+                json=payload,
+                allow_redirects=False,
+                timeout=(3, 8),
+            )
+        elif transport == "gmail_api":
+            token, err, retryable = _gmail_access_token(cfg)
+            if err:
+                _delivery_event("error", "gmail_api_auth", err)
+                return EmailDelivery(err, retryable=retryable)
+            msg = _build_mime_message(cfg["from_email"], to_email, subject, html_content, plain_text, message_id)
+            raw_mime = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
+            resp = requests.post(
+                "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json={"raw": raw_mime},
+                allow_redirects=False,
+                timeout=(3, 8),
+            )
+        else:
+            return EmailDelivery("transport_unavailable")
+    except requests.RequestException:
+        _delivery_event("error", f"{transport}_send", "network_failure")
+        return EmailDelivery("network_failure", retryable=True)
+
+    if 200 <= resp.status_code < 300:
+        _delivery_event("success", f"{transport}_send")
+        return EmailDelivery()
+    if resp.status_code in {401, 403}:
+        _delivery_event("error", f"{transport}_send", "authentication_failed")
+        return EmailDelivery("authentication_failed", retryable=False)
+    retryable = resp.status_code == 429 or resp.status_code >= 500
+    _delivery_event("error", f"{transport}_send", "provider_rejection")
+    return EmailDelivery("provider_rejection", retryable=retryable)
+
+
 def get_smtp_status() -> dict:
     cfg = _smtp_config()
     compromised = _is_compromised_password(cfg["password"])
     smtp_ready = bool(cfg["username"] and cfg["password"] and not compromised and 1 <= cfg["port"] <= 65535)
+    brevo_ready = bool(cfg["brevo_api_key"] and cfg["from_email"])
+    resend_ready = bool(cfg["resend_api_key"] and cfg["from_email"])
+    gmail_api_ready = bool(cfg["gmail_client_id"] and cfg["gmail_client_secret"]
+                           and cfg["gmail_refresh_token"] and cfg["from_email"])
     sandbox_ready = bool(cfg["mailtrap_inbox"].isascii() and cfg["mailtrap_inbox"].isdecimal()
                          and cfg["mailtrap_token"] and cfg["from_email"] and app_environment() != "production")
     transport = os.getenv("EMAIL_TRANSPORT", "").strip().lower()
     if not transport:
-        transport = "mailtrap_sandbox" if not cfg["password"] and sandbox_ready else "smtp"
+        if cfg["password"]:
+            transport = "smtp"
+        elif brevo_ready:
+            transport = "brevo"
+        elif resend_ready:
+            transport = "resend"
+        elif gmail_api_ready:
+            transport = "gmail_api"
+        elif sandbox_ready:
+            transport = "mailtrap_sandbox"
+        else:
+            transport = "smtp"
     info = {"transport": transport, "compromised_blocked": compromised}
     if app_environment() != "production" and os.getenv("STAGING_ENABLE_EMAIL") == "0":
         return {**info, "configured": False, "available": False, "transport": "disabled",
@@ -566,6 +712,15 @@ def get_smtp_status() -> dict:
     if transport == "mailtrap_sandbox":
         return {**info, "configured": sandbox_ready, "available": sandbox_ready,
                 "reason": None if sandbox_ready else "Mailtrap Sandbox unavailable"}
+    if transport == "brevo":
+        return {**info, "configured": brevo_ready, "available": brevo_ready, "mode": "https_api",
+                "reason": None if brevo_ready else "BREVO_API_KEY or FROM_EMAIL not configured"}
+    if transport == "resend":
+        return {**info, "configured": resend_ready, "available": resend_ready, "mode": "https_api",
+                "reason": None if resend_ready else "RESEND_API_KEY or FROM_EMAIL not configured"}
+    if transport == "gmail_api":
+        return {**info, "configured": gmail_api_ready, "available": gmail_api_ready, "mode": "https_api",
+                "reason": None if gmail_api_ready else "Gmail API OAuth credentials or FROM_EMAIL not configured"}
     if transport != "smtp":
         return {**info, "configured": False, "available": False, "reason": "Unsupported email transport"}
     reason = None
@@ -618,15 +773,42 @@ def _delivery_event(status, operation, error=""):
 
 
 def test_smtp_connection() -> dict:
-    """Check SMTP credentials without sending email."""
+    """Check mail transport credentials without sending email."""
     info = get_smtp_status()
     if not info["available"]:
         _delivery_event("unavailable", "health_check", info["reason"])
         return {"ok": False, **info}
     if info["transport"] == "mailtrap_sandbox":
         return {"ok": True, **info, "message": "Mailtrap Sandbox configured (capture only)"}
+    cfg = _smtp_config()
+    if info["transport"] in _HTTPS_API_TRANSPORTS:
+        try:
+            if info["transport"] == "brevo":
+                resp = requests.get("https://api.brevo.com/v3/account",
+                                    headers={"api-key": cfg["brevo_api_key"]},
+                                    allow_redirects=False, timeout=(3, 8))
+            elif info["transport"] == "resend":
+                resp = requests.get("https://api.resend.com/domains",
+                                    headers={"Authorization": f"Bearer {cfg['resend_api_key']}"},
+                                    allow_redirects=False, timeout=(3, 8))
+            else:
+                token, err, _ = _gmail_access_token(cfg)
+                if err or not token:
+                    _delivery_event("error", "gmail_api_handshake", err or "authentication_failed")
+                    return {"ok": False, **info, "available": False, "reason": err or "authentication_failed"}
+                _delivery_event("success", "gmail_api_handshake")
+                return {"ok": True, **info, "message": "Gmail API OAuth token verified over HTTPS"}
+        except requests.RequestException:
+            _delivery_event("error", f"{info['transport']}_handshake", "network_failure")
+            return {"ok": False, **info, "available": False, "reason": "network_failure"}
+        if not resp.ok:
+            reason = "authentication_failed" if resp.status_code in {401, 403} else "provider_rejection"
+            _delivery_event("error", f"{info['transport']}_handshake", reason)
+            return {"ok": False, **info, "available": False, "reason": reason}
+        _delivery_event("success", f"{info['transport']}_handshake")
+        return {"ok": True, **info, "message": f"{info['transport'].title()} HTTPS API authenticated"}
     try:
-        with _smtp_connection(_smtp_config(), timeout=10):
+        with _smtp_connection(cfg, timeout=10):
             pass
     except (smtplib.SMTPException, OSError) as exc:
         reason = _smtp_failure(exc)
@@ -662,7 +844,7 @@ def _send_email(to_email: str, subject: str, html_content: str, *, require_deliv
     if not info["available"]:
         _delivery_event("unavailable", "send_email", info["reason"])
         return EmailDelivery("transport_unavailable")
-    if require_delivery and info["transport"] != "smtp":
+    if require_delivery and info["transport"] not in _LIVE_TRANSPORTS:
         _delivery_event("unavailable", "send_email", "live_smtp_required")
         return EmailDelivery("transport_unavailable")
     reservation = _reserve_email(to_email, domain, policy)
@@ -670,6 +852,8 @@ def _send_email(to_email: str, subject: str, html_content: str, *, require_deliv
         _delivery_event("quota_exhausted" if reservation.retry_after else "unavailable", "send_email", reservation.code)
         return reservation
     cfg = _smtp_config()
+    if info["transport"] in _HTTPS_API_TRANSPORTS:
+        return _send_https_email(info["transport"], cfg, to_email, subject, html_content, plain_text, message_id)
     if info["transport"] == "mailtrap_sandbox":
         try:
             result = requests.post(
@@ -691,15 +875,7 @@ def _send_email(to_email: str, subject: str, html_content: str, *, require_deliv
 
     submitting = False
     try:
-        msg = MIMEMultipart("alternative")
-        msg["Subject"] = subject
-        msg["From"] = cfg["from_email"]
-        msg["To"] = to_email
-        if message_id:
-            msg["Message-ID"] = message_id
-        if plain_text:
-            msg.attach(MIMEText(plain_text, "plain", "utf-8"))
-        msg.attach(MIMEText(html_content, "html"))
+        msg = _build_mime_message(cfg["from_email"], to_email, subject, html_content, plain_text, message_id)
         with _smtp_connection(cfg, timeout=10) as server:
             submitting = True
             refused = server.send_message(msg, from_addr=cfg["from_email"], to_addrs=[to_email])
