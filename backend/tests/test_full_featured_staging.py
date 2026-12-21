@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import re
 import smtplib
@@ -647,6 +648,80 @@ def test_email_policy_diagnostics_domain_statuses_quotas_and_validation(isolated
     assert email_service.get_recipient_email_quota("vip@college.org") == {"used": 1, "limit": 6, "remaining": 5}
     recipients = {item["email"]: item for item in email_service.list_allowed_recipients(include_quota=True)}
     assert recipients["vip@college.org"]["quota"] == {"used": 1, "limit": 6, "remaining": 5}
+
+
+@pytest.fixture
+def gmail_sender(isolated_staging_db, monkeypatch):
+    monkeypatch.setenv("STAGING_ALLOWED_EMAIL_RECIPIENTS", "tester@sample.org")
+    monkeypatch.setenv("EMAIL_TRANSPORT", "gmail_api")
+    monkeypatch.setenv("FROM_EMAIL", "sender@sample.org")
+    monkeypatch.setenv("FROM_NAME", "VRITAN")
+    monkeypatch.setenv("SMTP_USERNAME", "other@sample.org")
+    for key in ("GMAIL_API_CLIENT_ID", "GMAIL_API_CLIENT_SECRET", "GMAIL_API_REFRESH_TOKEN", "SMTP_PASSWORD"):
+        monkeypatch.setenv(key, "fixture-" + key.lower())
+    calls = []
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs))
+        return SimpleNamespace(status_code=200, ok=True, json=lambda: {"access_token": "fixture"})
+
+    monkeypatch.setattr(email_service.requests, "post", post)
+    monkeypatch.setattr(smtplib, "SMTP", lambda *a, **kw: pytest.fail("unexpected SMTP fallback"))
+    monkeypatch.setattr(smtplib, "SMTP_SSL", lambda *a, **kw: pytest.fail("unexpected SMTP fallback"))
+    return calls
+
+
+@pytest.mark.parametrize("method,args", [
+    ("send_otp_email", ("123456", "doctor")),
+    ("send_password_reset_otp_email", ("123456",)),
+    ("send_doctor_approval_email", ("Sample",)),
+    ("send_appointment_confirmation_email", ("Test", "demo", "Test", "Clinic", "09:00")),
+    ("send_appointment_cancellation_email", ("Test", "demo", "Test", "Clinic", "09:00")),
+    ("send_stakeholder_status_email", ("APPROVED",)),
+    ("send_prescription_notification_email", ("Test", "Test", "Sample", "demo")),
+    ("_send_email", ("Registration acknowledgement", "<p>Received</p>")),
+])
+def test_gmail_uses_one_explicit_mailbox_for_all_messages(gmail_sender, method, args):
+    assert getattr(email_service, method)("tester@sample.org", *args)
+    assert len(gmail_sender) == 2
+    url, request = gmail_sender[-1]
+    assert url == "https://gmail.googleapis.com/gmail/v1/users/sender%40sample.org/messages/send"
+    assert request["allow_redirects"] is False
+    msg = BytesParser(policy=policy.default).parsebytes(base64.urlsafe_b64decode(request["json"]["raw"]))
+    assert str(msg["From"]) == "VRITAN <sender@sample.org>"
+    assert str(msg["To"]) == "tester@sample.org"
+    assert not msg["Sender"] and not msg["Bcc"]
+
+
+@pytest.mark.parametrize("key,value", [
+    ("FROM_EMAIL", ""), ("FROM_EMAIL", "me"), ("FROM_EMAIL", "invalid address"),
+    ("FROM_NAME", "bad\r\nBcc: other@sample.org"), ("GMAIL_API_REFRESH_TOKEN", ""),
+])
+def test_incomplete_gmail_never_uses_smtp(gmail_sender, monkeypatch, key, value):
+    monkeypatch.delenv("EMAIL_TRANSPORT")
+    monkeypatch.setenv(key, value)
+    assert not email_service.get_smtp_status()["available"]
+    assert not email_service.send_otp_email("tester@sample.org", "123456")
+    assert not gmail_sender
+
+
+def test_gmail_rejection_never_retries_as_me_or_smtp(gmail_sender, monkeypatch):
+    assert not email_service.send_otp_email("blocked@sample.org", "123456")
+    assert not gmail_sender
+    original = email_service.requests.post
+
+    def reject_mailbox(url, **kwargs):
+        response = original(url, **kwargs)
+        if url.endswith("/messages/send"):
+            response.status_code = 403
+            response.ok = False
+        return response
+
+    monkeypatch.setattr(email_service.requests, "post", reject_mailbox)
+    result = email_service.send_otp_email("tester@sample.org", "123456")
+    assert result.code == "authentication_failed" and not result.retryable
+    assert len(gmail_sender) == 2
+    assert "/users/sender%40sample.org/" in gmail_sender[-1][0]
 
 
 def test_https_email_transports_brevo_resend_gmail_api(isolated_staging_db, monkeypatch):

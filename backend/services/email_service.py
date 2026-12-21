@@ -17,7 +17,9 @@ from html import escape
 from email_validator import EmailNotValidError, validate_email
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.utils import formataddr
 from typing import Optional
+from urllib.parse import quote
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -88,8 +90,9 @@ def _smtp_config() -> dict:
         port = 0
     username = os.getenv("SMTP_EMAIL") or os.getenv("SMTP_USERNAME") or ""
     password = os.getenv("SMTP_PASSWORD") or ""
-    from_email = os.getenv("FROM_EMAIL") or username
-    from_name = (os.getenv("FROM_NAME") or "VRITAN").strip()
+    explicit_sender = os.getenv("FROM_EMAIL", "").strip()
+    from_email = explicit_sender or username
+    from_name = os.getenv("FROM_NAME", "").strip() or "VRITAN"
     mailtrap_inbox = os.getenv("MAILTRAP_SANDBOX_ID", "").strip()
     mailtrap_token = os.getenv("MAILTRAP_SANDBOX_TOKEN", "").strip()
     resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
@@ -104,6 +107,7 @@ def _smtp_config() -> dict:
         "password": password,
         "from_email": from_email,
         "from_name": from_name,
+        "gmail_sender": explicit_sender,
         "mailtrap_inbox": mailtrap_inbox,
         "mailtrap_token": mailtrap_token,
         "resend_api_key": resend_api_key,
@@ -581,6 +585,18 @@ def _build_mime_message(from_email: str, to_email: str, subject: str, html_conte
     return msg
 
 
+def _gmail_sender(cfg: dict) -> str | None:
+    """A Gmail grant may only send as the explicitly configured mailbox."""
+    address = cfg["gmail_sender"]
+    if not address or any(c in cfg["from_name"] for c in "\r\n"):
+        return None
+    try:
+        parsed = validate_email(address, check_deliverability=False, allow_smtputf8=False)
+    except EmailNotValidError:
+        return None
+    return parsed.ascii_email
+
+
 def _gmail_access_token(cfg: dict, timeout: tuple[int, int] | int = (3, 8)) -> tuple[str | None, str | None, bool]:
     """Exchange a configured OAuth2 refresh token for a short-lived Gmail API access token."""
     try:
@@ -651,14 +667,19 @@ def _send_https_email(transport: str, cfg: dict, to_email: str, subject: str, ht
                 timeout=(3, 8),
             )
         elif transport == "gmail_api":
+            sender = _gmail_sender(cfg)
+            if not sender:
+                return EmailDelivery("transport_unavailable")
             token, err, retryable = _gmail_access_token(cfg)
             if err:
                 _delivery_event("error", "gmail_api_auth", err)
                 return EmailDelivery(err, retryable=retryable)
-            msg = _build_mime_message(cfg["from_email"], to_email, subject, html_content, plain_text, message_id)
+            msg = _build_mime_message(formataddr((cfg["from_name"], sender)), to_email, subject,
+                                      html_content, plain_text, message_id)
             raw_mime = base64.urlsafe_b64encode(msg.as_bytes()).decode("ascii")
             resp = requests.post(
-                "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+                # Never use "me": a mistakenly granted personal token must fail, not change the sender.
+                f"https://gmail.googleapis.com/gmail/v1/users/{quote(sender, safe='')}/messages/send",
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                 json={"raw": raw_mime},
                 allow_redirects=False,
@@ -687,20 +708,21 @@ def get_smtp_status() -> dict:
     smtp_ready = bool(cfg["username"] and cfg["password"] and not compromised and 1 <= cfg["port"] <= 65535)
     brevo_ready = bool(cfg["brevo_api_key"] and cfg["from_email"])
     resend_ready = bool(cfg["resend_api_key"] and cfg["from_email"])
-    gmail_api_ready = bool(cfg["gmail_client_id"] and cfg["gmail_client_secret"]
-                           and cfg["gmail_refresh_token"] and cfg["from_email"])
+    gmail_credentials = (cfg["gmail_client_id"], cfg["gmail_client_secret"], cfg["gmail_refresh_token"])
+    gmail_api_ready = all(gmail_credentials) and bool(_gmail_sender(cfg))
     sandbox_ready = bool(cfg["mailtrap_inbox"].isascii() and cfg["mailtrap_inbox"].isdecimal()
                          and cfg["mailtrap_token"] and cfg["from_email"] and app_environment() != "production")
     transport = os.getenv("EMAIL_TRANSPORT", "").strip().lower()
     if not transport:
-        if cfg["password"]:
+        # Never silently switch to legacy SMTP credentials on an incomplete Gmail configuration.
+        if any(gmail_credentials):
+            transport = "gmail_api"
+        elif cfg["password"]:
             transport = "smtp"
         elif brevo_ready:
             transport = "brevo"
         elif resend_ready:
             transport = "resend"
-        elif gmail_api_ready:
-            transport = "gmail_api"
         elif sandbox_ready:
             transport = "mailtrap_sandbox"
         else:
@@ -720,7 +742,7 @@ def get_smtp_status() -> dict:
                 "reason": None if resend_ready else "RESEND_API_KEY or FROM_EMAIL not configured"}
     if transport == "gmail_api":
         return {**info, "configured": gmail_api_ready, "available": gmail_api_ready, "mode": "https_api",
-                "reason": None if gmail_api_ready else "Gmail API OAuth credentials or FROM_EMAIL not configured"}
+                "reason": None if gmail_api_ready else "Gmail API OAuth credentials or sender settings missing or invalid"}
     if transport != "smtp":
         return {**info, "configured": False, "available": False, "reason": "Unsupported email transport"}
     reason = None
