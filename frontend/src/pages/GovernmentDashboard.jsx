@@ -1,9 +1,25 @@
 import { Link } from "react-router-dom";
-import { ArrowRight, Building2, Map, ShieldAlert, TrendingUp } from "lucide-react";
+import { ArrowRight, Building2, Download, Lock, Map, ShieldAlert, TrendingUp } from "lucide-react";
+import { useAuth } from "../hooks/useAuth";
 import { useGovernmentSurveillance } from "../hooks/useGovernmentSurveillance";
 
 export default function GovernmentDashboard() {
-  const { surveillance, resources, analytics, dimension } = useGovernmentSurveillance();
+  const { user } = useAuth();
+  const {
+    surveillance,
+    resources,
+    analytics,
+    dimension,
+    granularity,
+    scenario,
+    setScenario,
+    filters,
+    demoLoading,
+    exporting,
+    fetchSurveillance,
+    handleLoadScenario,
+    handleExportReport,
+  } = useGovernmentSurveillance();
 
   const survSummary = surveillance?.summary || {};
   const stateRows = surveillance?.state_breakdown || [];
@@ -11,6 +27,7 @@ export default function GovernmentDashboard() {
   const alerts = surveillance?.alerts || [];
   const resSummary = resources?.summary || {};
   const overview = analytics?.overview || {};
+  const jurisdiction = surveillance?.jurisdiction || {};
 
   const activeAlerts = alerts.filter(
     (a) => !["closed", "withdrawn_after_correction", "resolved"].includes(a.status)
@@ -18,6 +35,125 @@ export default function GovernmentDashboard() {
 
   return (
     <div className="space-y-6">
+      {/* Overview Header */}
+      <header className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 border-l-4 border-l-blue-800 bg-white p-5 shadow-sm lg:flex-row lg:items-center">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-bold text-slate-900 md:text-2xl">
+              Public Health Overview
+            </h1>
+            {user?.vritan_id && (
+              <span className="rounded border border-blue-200 bg-blue-50 px-2 py-0.5 font-mono text-xs font-bold text-blue-800">
+                {user.vritan_id}
+              </span>
+            )}
+            {jurisdiction?.level && (
+              <span className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-bold uppercase text-indigo-800">
+                {jurisdiction.level}
+                {jurisdiction.state
+                  ? ` (${jurisdiction.state}${
+                      jurisdiction.district ? ` / ${jurisdiction.district}` : ""
+                    })`
+                  : ""}
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-xs font-medium text-slate-500">
+            Clinical Disease Surveillance, Outbreak Response &amp; Resource Intelligence Hub.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => handleExportReport("csv")}
+            disabled={exporting}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 px-3 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-slate-900 disabled:opacity-60"
+          >
+            <Download className="h-3.5 w-3.5" />
+            {exporting ? "Exporting..." : "Export CSV"}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleExportReport("json")}
+            disabled={exporting}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-700 px-3 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-slate-800 disabled:opacity-60"
+          >
+            <Download className="h-3.5 w-3.5" />
+            JSON
+          </button>
+          <div className="flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
+            <Lock className="h-3.5 w-3.5" />
+            <span>k &ge; {surveillance?.minimum_cohort || 5} Suppression</span>
+          </div>
+        </div>
+      </header>
+
+      {/* Scenario Switcher & Scope Notice */}
+      <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-col justify-between gap-3 md:flex-row md:items-center">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Active Surveillance Dataset</h2>
+            <p className="text-xs text-slate-500">
+              Switch isolated datasets across all Government Authority views.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              aria-label="Active Surveillance Scenario"
+              value={scenario}
+              onChange={(e) => {
+                const nextScen = e.target.value;
+                setScenario(nextScen);
+                fetchSurveillance(dimension, granularity, nextScen, filters);
+              }}
+              className="rounded-xl border border-slate-300 bg-white px-3 py-2 font-bold text-slate-800"
+            >
+              <option value="live">Live Facility Consultations Only</option>
+              <option value="nipah_449">Synthetic: 449 Nipah National Scenario</option>
+              <option value="hyd_356_ap">Synthetic: 356 Hyderabad + AP Scenario</option>
+              <option value="multi_disease_2026">
+                Synthetic: Multi-Disease Progression (Dengue/Malaria/TB/Cholera)
+              </option>
+            </select>
+            {user?.role === "admin" && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleLoadScenario("nipah_449")}
+                  disabled={!!demoLoading}
+                  className="rounded-xl bg-amber-600 px-3 py-2 font-bold text-white hover:bg-amber-700 disabled:opacity-60"
+                >
+                  {demoLoading === "nipah_449" ? "Seeding..." : "Load 449 Nipah"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleLoadScenario("hyd_356_ap")}
+                  disabled={!!demoLoading}
+                  className="rounded-xl bg-orange-600 px-3 py-2 font-bold text-white hover:bg-orange-700 disabled:opacity-60"
+                >
+                  {demoLoading === "hyd_356_ap" ? "Seeding..." : "Load 356 Hyd + AP"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleLoadScenario("multi_disease_2026")}
+                  disabled={!!demoLoading}
+                  className="rounded-xl bg-indigo-600 px-3 py-2 font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+                >
+                  {demoLoading === "multi_disease_2026" ? "Seeding..." : "Load Multi-Disease"}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
+        {surveillance?.synthetic_warning && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-950">
+            {surveillance.synthetic_warning} — Processed via VRITAN clinical extraction &amp; episode deduplication.
+          </div>
+        )}
+      </section>
+
       {/* Executive KPI Strip */}
       <section className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 shadow-sm">
@@ -32,7 +168,7 @@ export default function GovernmentDashboard() {
             {Number(survSummary.suspected_cases || 0).toLocaleString()}
           </div>
           <div className="text-[11px] text-amber-700">
-            {Number(survSummary.pending_verification || 0)} awaiting clinical verification
+            {Number(survSummary.pending_verification || 0)} awaiting verification
           </div>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">

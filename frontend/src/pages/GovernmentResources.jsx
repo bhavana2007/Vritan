@@ -17,9 +17,9 @@ export default function GovernmentResources() {
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:p-6">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base font-bold text-slate-900">
+            <h1 className="text-xl font-bold text-slate-900">
               Regional Healthcare Resource &amp; Demand Intelligence
-            </h2>
+            </h1>
             <p className="text-xs text-slate-500">
               Derived strictly from verified hospital branches, laboratories, diagnostic orders, and tracked pharmacy batches. Unreported bed capacity is labeled unavailable.
             </p>

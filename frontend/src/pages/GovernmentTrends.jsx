@@ -28,9 +28,9 @@ export default function GovernmentTrends() {
         <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-bold text-slate-900">
+              <h1 className="text-xl font-bold text-slate-900">
                 Temporal Disease Progression &amp; Playback
-              </h2>
+              </h1>
               <p className="text-xs text-slate-500">
                 {surveillance?.progression?.interpretation_notice ||
                   "Shows reported facility encounters by time window; does not prove transmission between regions."}
@@ -178,7 +178,8 @@ export default function GovernmentTrends() {
                       <td className="p-2.5">
                         <span className="font-bold text-slate-900">{d.disease_name}</span>
                         <div className="text-[11px] text-slate-500">
-                          {d.disease_code} · {d.category}
+                          {d.disease_code}
+                          {d.category ? ` · ${d.category}` : ""}
                         </div>
                       </td>
                       <td className="p-2.5 font-mono">

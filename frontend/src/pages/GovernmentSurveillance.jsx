@@ -30,9 +30,9 @@ export default function GovernmentSurveillance() {
     <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm md:p-6">
       <div className="flex flex-col justify-between gap-4 border-b border-slate-200 pb-4 md:flex-row md:items-center">
         <div>
-          <h2 className="text-lg font-bold text-slate-900">
+          <h1 className="text-xl font-bold text-slate-900">
             Interactive Geographical Surveillance &amp; Dimensions
-          </h2>
+          </h1>
           <p className="text-xs text-slate-500">
             Click states or districts on the choropleth to drill down. Switch independently between Residence, Treatment &amp; Exposure.
           </p>
