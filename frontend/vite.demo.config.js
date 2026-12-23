@@ -2,6 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { readFileSync } from 'node:fs'
+import process from 'node:process'
 
 // Only this build can use the local transports. The normal entry and auth
 // provider never import the demonstration or its fictional data.
@@ -34,6 +35,10 @@ export default defineConfig({
       }
       if (path.endsWith('/DoctorPatientRecord.jsx')) {
         source = source.replace('AI-generated summary from available patient records','Local demo summary from shared fictional records')
+          .replace('{medicalRecords.length} records','{aiSummary.total_records} records')
+      }
+      if (path.endsWith('/DoctorConsultation.jsx')) {
+        source = source.replaceAll('Generate AI Summary','Generate demo summary')
       }
       if (path.endsWith('/MedicalRecordCard.jsx')) {
         source=source.replace('{/* Medicines Section with OR Grouping */}',

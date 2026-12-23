@@ -10,7 +10,8 @@ async function call(path,data,method=data?'POST':'GET'){
 test('search, consent and chart summary use the same fictional documents',async()=>{
   const [patient]=await call('/doctor/patient-search?query=Asha')
   const root='/doctor/patient/'+patient.uid
-  assert.deepEqual((await call('/patient/records')).map(r=>r.document_type),['prescription','lab_report','radiology_report'])
+  assert.deepEqual((await call('/patient/records')).map(r=>r.document_type),['prescription','lab_report','xray'])
+  assert.equal((await call(root+'/ai-summary',{prompt:'List medications'})).summary,'Amlodipine 5 mg')
   assert.equal((await call(root+'/records?filter=medicine&q=amlodipine')).length,1)
   assert.equal((await call(root+'/records?filter=ocr&q=chest')).length,1)
   assert.match((await call(root+'/ai-summary')).latest_lab_report,/13.8/)

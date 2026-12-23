@@ -5,8 +5,15 @@
 .demo-bar nav { flex:1; display:flex; gap:16px; }
 .demo-bar button,.demo-bar a,.demo-note button { cursor:pointer; padding:6px 0; }
 .demo-bar :is(button,a):hover { text-decoration:underline; }
-.portal { height:calc(100dvh - var(--tools)); overflow:auto; isolation:isolate; transform:translateZ(0); }
-.portal:has(#patient-main-content) { overflow:hidden; }
+.demo-bar { position:sticky; top:0; z-index:100; }
+.demo-menu { display:none; }
+.portal { isolation:isolate; }
+.portal .fixed:is(.top-0,.inset-y-0,.inset-0),.portal aside.sticky.top-0 { top:var(--tools); }
+.portal:has(#patient-main-content) { height:calc(100dvh - var(--tools)); overflow:clip; }
+.portal:has(#patient-main-content) > .flex { height:100%; }
+.portal :is(aside.fixed,.relative) > .sticky.top-0 { max-height:calc(100dvh - var(--tools)); }
+.portal aside.fixed { overflow-y:auto; }
+.portal aside.fixed nav { flex-shrink:0; }
 .portal:has(#patient-main-content) .fixed.translate-x-full { visibility:hidden; }
 .portal #patient-main-content > .flex.flex-col.h-full { height:auto; }
 .portal #patient-main-content > .flex.flex-col.h-full > main { overflow:visible; }
@@ -17,6 +24,9 @@
 @media(max-width:850px){
   .demo-bar { gap:10px; padding:0 10px; font-size:12px }
   .demo-bar nav { display:none }
+  .demo-menu { display:block; }
+  .portal:is(.pharmacist,.lab_tech):not(.menu-open) aside.fixed { display:none; }
+  .portal:is(.pharmacist,.lab_tech) .ml-64 { margin-left:0; padding:16px; }
   .demo-bar select { margin-right:auto; max-width:37vw; }
   .portal #patient-main-content { padding:12px; }
   .portal #patient-main-content main.p-8 { padding:8px 0; }
@@ -25,8 +35,15 @@
   .portal #patient-main-content .grid-cols-2 { min-width:0; }
   .portal #patient-main-content .inline-flex { max-width:100%; }
 }
+@media(max-width:1023px){
+  .portal.doctor:has(.fixed.h-16) main { padding-top:5rem; }
+}
+@media(min-width:1024px){
+  .portal .lg\:h-screen { height:calc(100dvh - var(--tools)); }
+}
 @media(max-width:440px){
   .demo-bar strong span { display:none; }
   .demo-bar strong::after { content:" · Fictional"; }
+  .demo-bar:has(.demo-menu) strong::after { content:""; }
 }
 @media(max-width:340px){ .demo-bar strong::after { content:""; } }

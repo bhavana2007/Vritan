@@ -71,8 +71,9 @@ export function classify(id,kind,name,text,notes='',manual=false){
   if(/x-ray|radiology|\bmri\b|ultrasound|ct scan/i.test(text))kind='scan'
   else if(/lab(oratory)? report|blood count|ha?emoglobin|platelets/i.test(text))kind='report'
   else if(/prescription/i.test(text)||medicines.length)kind='prescription'
-  const type={prescription:'prescription',scan:'radiology_report',report:'lab_report'}[kind]||'lab_report'
-  const condition=match(/(?:diagnosis|impression|findings)\s*[:-]\s*([^\n]{1,90})/i)
+  const scan=/\bmri\b/i.test(text)?'mri':/ct scan/i.test(text)?'ct_scan':/ultrasound/i.test(text)?'ultrasound_report':/x-ray/i.test(text)?'xray':'radiology_report'
+  const type={prescription:'prescription',scan,report:'lab_report'}[kind]||'lab_report'
+  const condition=match(/diagnosis\s*[:-]\s*([^\n]{1,90})/i)
   const doctor=match(/doctor\s*:\s*([^\n]{1,48})/i)
   const date=new Date().toISOString()
   return {id,record_type:kind,document_type:type,original_filename:name,uploaded_at:date,
@@ -95,15 +96,21 @@ export function searchRecords(records,params){
   })
 }
 
-export function summarize(records){
+export function summarize(records,prompt=''){
   const unique=values=>[...new Set(values.filter(Boolean))]
   const conditions=unique(records.map(r=>r.condition))
   const medicines=unique(records.flatMap(r=>r.detected_medicines.map(m=>m.name+' '+m.strength)))
   const lab=records.find(r=>r.record_type==='report')?.ocr_text.split('\n')
     .filter(line=>/ha?emoglobin|glucose|blood count|platelets|white blood|cholesterol|hba1c/i.test(line)).join(' · ')
   const prescription=records.find(r=>r.record_type==='prescription')
-  const summary=[conditions.join(', '),medicines.join(', '),lab].filter(Boolean).join(' · ')
-  return {known_conditions:conditions,known_allergies:[],current_medications:medicines,
+  const terms=prompt.toLowerCase()
+  const sections=[]
+  if(/diagnos|condition|history/.test(terms))sections.push(conditions.join(', '))
+  if(/medic|drug|prescrip/.test(terms))sections.push(medicines.join(', '))
+  if(/lab|blood|report/.test(terms))sections.push(lab)
+  if(/scan|imaging|radiolog/.test(terms))sections.push(records.find(r=>r.record_type==='scan')?.ocr_text.slice(0,360))
+  const summary=(sections.length?sections:[conditions.join(', '),medicines.join(', '),lab]).filter(Boolean).join(' · ')
+  return {total_records:records.length,known_conditions:conditions,known_allergies:[],current_medications:medicines,
     latest_diagnosis:conditions[0],latest_lab_report:lab,recent_prescription:prescription?.original_filename,
     summary:summary||'No extracted findings yet.',sources:records.map(r=>r.original_filename)}
 }

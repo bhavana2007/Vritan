@@ -20,16 +20,18 @@ function route(path,p,method,body){
   const parts=path.split('/')
   const last=parts.at(-1)
   const query=p.get('query')||p.get('q')||p.get('search')
-  const approved=consent.status==='approved'
+  const approved=consent.status==='approved'&&Date.parse(consent.expires_at)>Date.now()
   const write=method!=='GET'
   if(path.startsWith('/demo-files/'))return store.file(last)
   if(path==='/organizations/11/branches')return {data:{data:[branch]}}
+  if(path==='/organizations/11/pharmacies')return {data:{data:{pharmacies:[{id:1,name:'Cedar Pharmacy',status:'ACTIVE'}]}}}
   if(path==='/organizations/11/metrics')return stakeholder('/api/v1/organizations/11/metrics',p,method,body)
   if(path==='/patient/me'||path.startsWith('/lab/patient/'))return patient
   if(path==='/patient/dashboard-summary')return {upcoming_appointment:visits.find(v=>v.can_cancel),latest_prescription:rx[0],recent_record:records[0]}
   if(path==='/patient/access-requests')return [consent]
   if(path.startsWith('/patient/access-requests/')){
     consent.status={approve:'approved',deny:'denied',revoke:'revoked'}[last]||consent.status
+    if(last==='approve')consent.expires_at=new Date(Date.now()+3600000).toISOString()
     return consent
   }
   if(path.startsWith('/doctor/request-access/')){
@@ -69,7 +71,7 @@ function route(path,p,method,body){
     if(parts.length===4)return patient
     if(!approved)throw Error('Demo patient consent required.')
     if(last==='full-record')return patient
-    if(last==='ai-summary')return summarize(records)
+    if(last==='ai-summary')return summarize(records,body.prompt)
     if(last==='records'||last==='medical-records')return searchRecords(records,p)
     if(last==='prescriptions')return rx
   }
@@ -88,7 +90,7 @@ function route(path,p,method,body){
     return schedule
   }
   if(path.startsWith('/api/v1/locations/')){
-    const items=({doctors,hospitals:[hospital],laboratories:[lab],pharmacies:[{id:3,name:'Cedar Pharmacy'}]}[last]||[])
+    const items=({doctors,hospitals:[{...hospital,branches:[branch]}],laboratories:[lab],pharmacies:[{id:3,name:'Cedar Pharmacy'}]}[last]||[])
       .filter(item=>matches(item,query))
     return {items,total:items.length,data:{items,total:items.length}}
   }

@@ -144,6 +144,12 @@ export async function stakeholder(path,p,method,body){
   }
   if(path.includes('alternative')||path.includes('substitution'))return wrapped(page([]))
   if(path.startsWith('/api/v1/pharmacy/')){
+    if(last==='manual'&&write){
+      const order={...body,order_uid:'SAMPLE-EXT-'+(pharmacy.length+1),source:'External',status:'Pending',
+        items:body.items.map((m,i)=>({...m,id:i+1,name:m.medicine_name,prescribed:m.quantity_prescribed,dispensed:0}))}
+      pharmacy.unshift(order)
+      return wrapped(order)
+    }
     if(last==='queue')return wrapped({items:pharmacy,fulfillment_enabled:true})
     if(last==='batches'){
       if(write)batches.push({...body,id:2+batches.length})
