@@ -3,7 +3,11 @@
   "installCommand": "npm ci",
   "buildCommand": "npm run build -- --mode staging",
   "outputDirectory": "dist",
-  "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }],
+  "rewrites": [
+    { "source": "/demo", "destination": "/showcase/index.html" },
+    { "source": "/demo/", "destination": "/showcase/index.html" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ],
   "headers": [{
     "source": "/(.*)",
     "headers": [
