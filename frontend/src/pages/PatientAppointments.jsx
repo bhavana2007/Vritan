@@ -26,14 +26,14 @@ const PatientAppointments = () => {
 
     return (
         <div className="flex flex-col h-full animate-fade-in">
-                <header className="bg-white border-b px-8 py-4 flex justify-between items-center shadow-sm">
+                <header className="bg-white border-b px-4 sm:px-8 py-4 flex justify-between items-center shadow-sm">
                     <div>
                         <h1 className="text-2xl font-bold text-gray-800">Appointments</h1>
                         <p className="text-gray-500 text-sm mt-1">Manage your health schedule and book consultations.</p>
                     </div>
                 </header>
 
-                <main className="flex-1 overflow-y-auto p-8">
+                <main className="flex-1 overflow-y-auto p-4 sm:p-8">
                     <div className="max-w-6xl mx-auto">
                         <div className="flex space-x-1 mb-6 bg-white p-1 rounded-xl shadow-sm inline-flex">
                             <button

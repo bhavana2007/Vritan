@@ -33,7 +33,12 @@
 .demo-bar :is(button,a):hover { text-decoration:underline; }
 .demo-bar { position:sticky; top:0; z-index:100; }
 .demo-menu { display:none; }
-.portal { isolation:isolate; }
+.portal { isolation:isolate; overflow-x:clip; }
+.portal main { min-width:0; }
+.portal .demo-bar, .demo-bar :is(button, a, select) { min-height:36px; }
+@media(max-width:640px){
+  .portal button, .portal a[role="button"] { min-height:38px; }
+}
 .portal .fixed:is(.top-0,.inset-y-0,.inset-0),.portal aside.sticky.top-0 { top:var(--tools); }
 .portal:has(#patient-main-content) { height:calc(100dvh - var(--tools)); overflow:clip; }
 .portal:has(#patient-main-content) > .flex { height:100%; }
@@ -77,14 +82,10 @@
 @media(max-width:340px){ .demo-bar strong::after { content:""; } }
 .demo-hover-tip {
   position:fixed; z-index:200; pointer-events:none;
-  background:#0f172a; color:#f8fafc; border:1px solid #334155;
+  background:#ffffff; color:#334155; border:1px solid #bfdbfe;
   border-radius:12px; padding:10px 12px; font:12px/1.45 system-ui,sans-serif;
-  box-shadow:0 12px 28px rgba(15,23,42,.28);
+  box-shadow:0 10px 24px rgba(15,23,42,.12);
 }
-.demo-hover-tip-head { display:flex; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap; }
-.demo-hover-tip-badge {
-  background:#1d4ed8; color:#eff6ff; font-size:10px; font-weight:700;
-  text-transform:uppercase; letter-spacing:.04em; padding:2px 6px; border-radius:6px;
-}
-.demo-hover-tip p { margin:2px 0; color:#cbd5e1; }
-.demo-hover-tip b { color:#f8fafc; }
+.demo-hover-tip-head { display:flex; align-items:center; gap:6px; margin-bottom:3px; color:#0f172a; }
+.demo-hover-tip-icon { width:14px; height:14px; color:#2563eb; flex-shrink:0; }
+.demo-hover-tip p { margin:0; color:#334155; }

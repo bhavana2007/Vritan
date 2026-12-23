@@ -3,29 +3,14 @@ import MedicineAlternativesPanel from "../components/MedicineAlternativesPanel";
 import { useEffect, useState } from "react";
 import { usePrescriptions } from "../context/prescriptions";
 import { recordsApi } from "../api/records";
+import { formatIndianDate, formatIndianDateTime } from "../utils/dateTime";
 
 function formatDate(value) {
-  if (!value) return "Not provided";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleDateString(undefined, {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  });
+  return formatIndianDate(value, "Not provided");
 }
 
 function formatDateTime(value) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatIndianDateTime(value, "");
 }
 
 function formatText(value) {

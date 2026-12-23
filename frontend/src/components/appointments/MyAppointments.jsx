@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { appointmentsApi } from '../../api/appointments';
 import LocationActions from '../LocationActions';
+import { formatIndianDate } from '../../utils/dateTime';
 import Modal from '../ui/Modal';
 
 const MyAppointments = () => {
@@ -149,8 +150,8 @@ const MyAppointments = () => {
                         {error}
                     </div>
                 ) : filtered.length > 0 ? filtered.map(apt => (
-                    <div key={apt.id} className="bg-white border rounded-xl p-5 flex flex-col sm:flex-row justify-between items-center gap-4 hover:shadow-md transition-shadow">
-                        <div className="flex-1">
+                    <div key={apt.id} className="bg-white border rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row justify-between items-stretch lg:items-start gap-4 hover:shadow-md transition-shadow">
+                        <div className="flex-1 min-w-0">
                             <div className="flex items-center gap-3 mb-2">
                                 <span className={`text-xs font-bold px-2 py-1 rounded-md uppercase ${
                                     upcomingStatuses.includes(apt.status) ? 'bg-blue-50 text-blue-700' : 'bg-slate-50 text-slate-700'
@@ -201,12 +202,12 @@ const MyAppointments = () => {
                             )}
                         </div>
 
-                        <div className="text-left sm:text-right flex-1 sm:flex-none">
-                            <p className="font-semibold text-gray-800">{apt.date}</p>
+                        <div className="text-left lg:text-right shrink-0">
+                            <p className="font-semibold text-gray-800">{formatIndianDate(apt.date)}</p>
                             <p className="text-blue-600 font-medium">{apt.start_time || apt.time}</p>
                         </div>
 
-                        <div className="flex gap-2 w-full sm:w-auto">
+                        <div className="flex flex-wrap gap-2 w-full lg:w-auto shrink-0">
                             <button 
                                 onClick={() => setSelectedApt(apt)}
                                 className="flex-1 sm:flex-none px-4 py-2 border rounded-lg hover:bg-gray-50 text-sm font-medium transition-colors"

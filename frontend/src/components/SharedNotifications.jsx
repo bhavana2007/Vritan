@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useNotifications } from "../context/notifications";
 import LoadingSkeleton from "./LoadingSkeleton";
+import { formatIndianShortDateTime } from "../utils/dateTime";
 
 function SharedNotifications() {
   const { notifications, loading, error, fetchNotifications, markAsRead, markAllAsRead } = useNotifications();
@@ -84,9 +85,8 @@ function SharedNotifications() {
         ) : (
           notificationsList.map((notification, index) => {
             if (!notification) return null;
-            const notifDate = notification.created_at ? new Date(notification.created_at) : null;
-            const dateStr = notifDate && !Number.isNaN(notifDate.getTime())
-              ? notifDate.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+            const dateStr = notification.created_at
+              ? formatIndianShortDateTime(notification.created_at, "Just now")
               : "Just now";
             return (
               <div

@@ -92,6 +92,15 @@ export default defineConfig({
         source=source.replace('Automatic QR Code Pipeline Ready','Prescription QR verification')
           .replace('Prescriptions finalized will auto-generate encrypted patient QR codes.',
             'Explore codes under Patient → Prescriptions and verify them in Pharmacy.')
+          .replace('Live database synchronization enabled for all outpatient visits.',
+            'Interactive demonstration using sample healthcare data.')
+          .replace('Live clinical statistics and real-time patient queue metrics.',
+            'Sample clinical statistics and simulated patient queue metrics.')
+      }
+      if (path.endsWith('/LabDashboard.jsx')) {
+        source=source.replace('AI Success Rate','Demo Reports Processed')
+          .replace('{stats?.success_rate == null ? "—" : `${stats.success_rate}%`}',
+            '{`${stats?.total_uploads ?? 0} of ${stats?.total_uploads ?? 0}`}<span className="block text-xs font-medium text-slate-500 mt-1">sample reports (simulated)</span>')
       }
       if (path.endsWith('/PatientDashboardOverview.jsx')) {
         source = source.replace('Live EHR Sync','Demo EHR').replace('Verified via Firebase ✓','Sample profile')

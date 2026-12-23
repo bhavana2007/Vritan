@@ -1,64 +1,184 @@
 import { useEffect, useState } from "react";
+import { Info } from "lucide-react";
 
-const ROLE_LABELS = {
-  patient: "Patient",
-  doctor: "Doctor",
-  hospital_admin: "Hospital Admin",
-  lab_tech: "Laboratory",
-  pharmacist: "Pharmacist",
-  government_authority: "Government Authority",
-  admin: "Admin Reviewer",
-};
+const TOOLTIP_EVENT = "vritan-nav-tooltip-open";
+const GUIDE_TOOLTIP_ID = "demo-hover-guide";
 
-const HINTS = [
-  // Patient
-  { roles: ["patient"], match: /medical records|records/i, title: "Medical Records", use: "View, upload, and search prescriptions, lab reports, and scans.", role: "Patient — Central personal health vault shared with doctors only on consent." },
-  { roles: ["patient"], match: /prescriptions/i, title: "Prescriptions & QR", use: "Inspect digital prescriptions, view QR codes, and check medicine alternatives.", role: "Patient — Generates tamper-evident QR tokens for pharmacy dispensing." },
-  { roles: ["patient"], match: /appointments|book appointment/i, title: "Appointments", use: "Discover doctors, lock slots, book visits, or reschedule/cancel.", role: "Patient — Feeds directly into the doctor's consultation queue." },
-  { roles: ["patient"], match: /care locations|locations/i, title: "Care Locations", use: "Browse verified hospitals, clinics, laboratories, and pharmacies.", role: "Patient — Helps locate verified network facilities." },
-  { roles: ["patient"], match: /diagnostic tests|diagnostics/i, title: "Diagnostic Tests", use: "Track ordered lab tests and view finalized diagnostic reports.", role: "Patient — Reflects real-time status updates from the Laboratory portal." },
-  { roles: ["patient"], match: /voice assistant|voice/i, title: "Voice Assistant", use: "Ask naturally to find doctors, check appointments, or book slots.", role: "Patient — Hands-free scheduling assistant connected to live slot availability." },
-  { roles: ["patient"], match: /cheaper|alternative|savings/i, title: "Medicine Alternatives", use: "Compare exact-match generic/brand formulations and request a swap.", role: "Patient -> Pharmacist — Submits a consented substitution request for pharmacist review." },
-
-  // Doctor
-  { roles: ["doctor"], match: /my schedule|schedule/i, title: "Clinician Schedule", use: "Configure weekly availability, branch slots, and leave exceptions.", role: "Doctor — Controls which slots patients and the voice assistant can book." },
-  { roles: ["doctor"], match: /appointments/i, title: "Doctor Appointments", use: "Manage upcoming consultations, start visits, and complete encounters.", role: "Doctor — Bridges patient bookings with clinical notes and prescriptions." },
-  { roles: ["doctor"], match: /patients|patient summary/i, title: "Patient Records & Consent", use: "Search patients, request chart access, and review shared records.", role: "Doctor — Enforces patient-approved consent before displaying medical history." },
-  { roles: ["doctor"], match: /review medicines/i, title: "Medicine Name Review", use: "Verify low-confidence OCR medicine extractions against the original scan.", role: "Doctor — Clinician-only verification step that unlocks confirmed chart summaries." },
-  { roles: ["doctor"], match: /prescriptions/i, title: "Digital Prescriptions", use: "Create and finalize structured prescriptions with dosage and duration.", role: "Doctor -> Patient & Pharmacy — Issues QR-verifiable prescriptions." },
-  { roles: ["doctor"], match: /analytics/i, title: "Clinical Analytics", use: "Review patient volume trends, common diagnoses, and follow-up rates.", role: "Doctor — Summarizes practice activity from completed encounters." },
-
-  // Hospital Admin
-  { roles: ["hospital_admin"], match: /branches/i, title: "Hospital Branches", use: "Manage organization locations and branch status.", role: "Hospital Admin — Defines where departments, doctors, and labs operate." },
-  { roles: ["hospital_admin"], match: /departments/i, title: "Departments", use: "Create clinical departments and assign doctors to specialties.", role: "Hospital Admin — Organizes doctor discovery and appointment routing." },
-  { roles: ["hospital_admin"], match: /doctors|staff/i, title: "Doctors & Staff", use: "View affiliated clinicians, department assignments, and staff roster.", role: "Hospital Admin — Maintains verified clinical staffing across branches." },
-  { roles: ["hospital_admin"], match: /monitoring/i, title: "Monitoring Hub", use: "Track live appointment, laboratory, and pharmacy operational counts.", role: "Hospital Admin — Cross-department operational visibility." },
-  { roles: ["hospital_admin"], match: /laboratories/i, title: "Affiliated Laboratories", use: "Inspect connected diagnostic labs and order volumes.", role: "Hospital Admin — Links hospital branches with diagnostic fulfillment." },
-  { roles: ["hospital_admin"], match: /pharmacy/i, title: "Affiliated Pharmacies", use: "Review connected dispensaries and fulfillment metrics.", role: "Hospital Admin — Tracks prescription fulfillment across the organization." },
-
-  // Laboratory
-  { roles: ["lab_tech"], match: /laboratory analytics|dashboard/i, title: "Laboratory Analytics", use: "Monitor total report uploads, success rates, and recent activity.", role: "Laboratory — Tracks diagnostic throughput across affiliated branches." },
-  { roles: ["lab_tech"], match: /diagnostic order queue|lab queue/i, title: "Diagnostic Order Queue", use: "Accept ordered tests, update sample status, and upload final reports.", role: "Laboratory -> Patient & Doctor — Delivers verified test results back to the chart." },
-  { roles: ["lab_tech"], match: /legacy report upload|upload report/i, title: "Report Upload", use: "Upload diagnostic PDFs/images and extract structured summaries.", role: "Laboratory — Publishes finalized reports directly to the patient's records." },
-  { roles: ["lab_tech"], match: /completed reports|history/i, title: "Completed Reports", use: "Audit previously uploaded and finalized laboratory reports.", role: "Laboratory — Provides a traceable record of released diagnostics." },
-
-  // Pharmacist
-  { roles: ["pharmacist"], match: /queue & dispensing|orders queue/i, title: "Queue & Dispensing", use: "View claimed digital orders and external prescriptions ready to dispense.", role: "Pharmacist — Core fulfillment workspace tracking prescribed vs. dispensed units." },
-  { roles: ["pharmacist"], match: /verify a prescription|qr token/i, title: "QR Prescription Verification", use: "Validate a patient's Vritan QR token or link and claim it into the queue.", role: "Pharmacist — Prevents tampering, expired codes, or duplicate dispensing." },
-  { roles: ["pharmacist"], match: /substitution requests|substitutions/i, title: "Substitution Requests", use: "Approve or reject patient-consented equivalent brand swap requests.", role: "Pharmacist — Authorizes safe generic/brand substitutions before dispensing." },
-  { roles: ["pharmacist"], match: /inventory batches|inventory/i, title: "Inventory Batches", use: "Record incoming medicine lots with batch numbers and expiry dates.", role: "Pharmacist — Tracks unexpired stock available for order fulfillment." },
-  { roles: ["pharmacist"], match: /manual prescription|manual rx/i, title: "Manual Prescription Entry", use: "Log external paper or clinic prescriptions for pharmacist review.", role: "Pharmacist — Brings non-digital prescriptions into the tracked queue." },
-
-  // Government Authority
-  { roles: ["government_authority"], match: /^overview$|public health overview/i, title: "Public Health Overview", use: "View executive KPIs, switch datasets, and export CSV/JSON reports.", role: "Government Authority — High-level anonymized surveillance command center." },
-  { roles: ["government_authority"], match: /geo surveillance|geographical surveillance/i, title: "Geographical Surveillance", use: "Explore the India choropleth map and drill down from State to Locality.", role: "Government Authority — Separates Residence, Treatment, and Exposure clusters with k >= 5 privacy." },
-  { roles: ["government_authority"], match: /trends & forecasts|temporal disease/i, title: "Trends & Forecasts", use: "Play back temporal progression, check disease thresholds, and view forecasts.", role: "Government Authority — Separates confirmed counts from statistical projections." },
-  { roles: ["government_authority"], match: /outbreak response/i, title: "Outbreak Response", use: "Investigate threshold alerts, assign officers, and record human verification.", role: "Government Authority — Enforces human verification before any outbreak declaration." },
-  { roles: ["government_authority"], match: /resources & facilities/i, title: "Resources & Facilities", use: "Monitor verified branches, clinicians, lab demand, and pharmacy stock.", role: "Government Authority — Assesses regional healthcare capacity and reporting facilities." },
-  { roles: ["government_authority"], match: /export csv|json/i, title: "Surveillance Report Export", use: "Download anonymized aggregate surveillance data in CSV or JSON format.", role: "Government Authority — Supports offline public health reporting." },
-
-  // Admin
-  { roles: ["admin"], match: /registration|verification|governance|accounts|audit|integrity/i, title: "Governance & Verification", use: "Review stakeholder applications, verify credentials, and audit system logs.", role: "Platform Admin — Gates verified access before doctors, labs, pharmacies, or officials go live." },
+const RULES = [
+  // Appointment slots (e.g. 09:30 AM, 04:30 PM)
+  {
+    test: (el, label) => /\b\d{1,2}:\d{2}\s*(AM|PM)\b/i.test(label) && el.matches("button"),
+    describe: (el, label) => ({
+      title: `Time Slot · ${label}`,
+      text: el.disabled
+        ? "This time slot is already taken. Please pick another open time."
+        : "Choose this time to book your sample appointment.",
+    }),
+  },
+  // Hospital navigation & directions
+  {
+    test: (_el, label) => /navigate to hospital/i.test(label),
+    describe: () => ({
+      title: "Navigate to Hospital",
+      text: "Open step-by-step directions to the hospital or clinic for this appointment.",
+    }),
+  },
+  {
+    test: (_el, label) => /get directions|view location/i.test(label),
+    describe: (_el, label) => ({
+      title: /directions/i.test(label) ? "Get Directions" : "View Location",
+      text: "See the hospital or clinic address on the map before your visit.",
+    }),
+  },
+  // Patient appointment actions
+  {
+    test: (_el, label) => /^reschedule$/i.test(label),
+    describe: () => ({
+      title: "Reschedule Appointment",
+      text: "Pick a different date or time if your plans have changed.",
+    }),
+  },
+  {
+    test: (_el, label) => /^cancel$/i.test(label),
+    describe: () => ({
+      title: "Cancel Appointment",
+      text: "Cancel this sample appointment so the time slot opens up again.",
+    }),
+  },
+  {
+    test: (_el, label) => /book appointment|confirm.*book|confirm appointment/i.test(label),
+    describe: () => ({
+      title: "Book Appointment",
+      text: "Confirm your chosen doctor, date, and time in this sample schedule.",
+    }),
+  },
+  // Prescriptions, QR & Uploads
+  {
+    test: (_el, label) => /upload|process a sample image/i.test(label),
+    describe: () => ({
+      title: "Upload Document",
+      text: "Upload a sample prescription or report to save it securely and read its details.",
+    }),
+  },
+  {
+    test: (el, label) => el.matches("input") && /vritan-rx-|qr token|verification link/i.test(label),
+    describe: () => ({
+      title: "QR Code or Link",
+      text: "Paste a sample prescription QR code or link here to check its details.",
+    }),
+  },
+  {
+    test: (_el, label) => /qr|verify a prescription|^verify$/i.test(label),
+    describe: () => ({
+      title: "QR Verification",
+      text: "Check the prescription QR code details before preparing any medicines.",
+    }),
+  },
+  {
+    test: (_el, label) => /opd.*queue|order queue|patient directory|view application|^refresh$/i.test(label),
+    describe: (_el, label) => {
+      if (/refresh/i.test(label)) {
+        return { title: "Refresh", text: "Reload the latest sample items in this list." };
+      }
+      if (/view application/i.test(label)) {
+        return { title: "View Application", text: "Open this applicant's details and documents for review." };
+      }
+      if (/directory/i.test(label)) {
+        return { title: "Patient Directory", text: "Browse patients who have shared their records with you." };
+      }
+      return { title: label, text: "Open the active queue to review and process waiting items." };
+    },
+  },
+  {
+    test: (_el, label) => /add to pharmacy queue|open in pharmacy queue/i.test(label),
+    describe: (el) => ({
+      title: "Add to Queue",
+      text: el.disabled
+        ? "Verify a valid digital prescription QR code first to add it here."
+        : "Move this verified prescription into your list to prepare medicines.",
+    }),
+  },
+  {
+    test: (_el, label) => /confirm dispensing/i.test(label),
+    describe: () => ({
+      title: "Confirm Dispensing",
+      text: "Record how many units were prepared from your sample stock.",
+    }),
+  },
+  {
+    test: (_el, label) => /receive batch/i.test(label),
+    describe: () => ({
+      title: "Record Stock Batch",
+      text: "Add a new medicine lot with its batch number and expiry date.",
+    }),
+  },
+  {
+    test: (_el, label) => /^approve$|^reject$/i.test(label),
+    describe: (_el, label) => ({
+      title: `${label} Substitution`,
+      text: `${label} the patient's request to use an equivalent medicine brand.`,
+    }),
+  },
+  {
+    test: (_el, label) => /cheaper|alternative|savings/i.test(label),
+    describe: () => ({
+      title: "Medicine Alternatives",
+      text: "Compare equivalent medicine brands and prices with your pharmacist's review.",
+    }),
+  },
+  // Doctor actions
+  {
+    test: (_el, label) => /request.*access|approve|revoke/i.test(label),
+    describe: (_el, label) => ({
+      title: label,
+      text: "Control whether a doctor can view your shared medical records.",
+    }),
+  },
+  {
+    test: (_el, label) => /ai summary|demo summary/i.test(label),
+    describe: () => ({
+      title: "Health Summary",
+      text: "Create a quick summary of the patient's shared prescriptions and lab reports.",
+    }),
+  },
+  // Government actions
+  {
+    test: (_el, label) => /export csv|json/i.test(label),
+    describe: () => ({
+      title: "Download Report",
+      text: "Save a copy of these anonymized sample health numbers to your device.",
+    }),
+  },
+  {
+    test: (_el, label) => /apply filters/i.test(label),
+    describe: () => ({
+      title: "Apply Filters",
+      text: "Update the map and tables using the disease, area, or date filters you chose.",
+    }),
+  },
+  {
+    test: (_el, label) => /play timeline|pause/i.test(label),
+    describe: () => ({
+      title: "Timeline Playback",
+      text: "Watch how reported sample cases change across dates.",
+    }),
+  },
+  {
+    test: (_el, label) => /human verify/i.test(label),
+    describe: () => ({
+      title: "Official Review",
+      text: "Confirm that a health official has checked this alert before further action.",
+    }),
+  },
+  {
+    test: (_el, label) => /declare outbreak/i.test(label),
+    describe: (el) => ({
+      title: "Declare Outbreak",
+      text: el.disabled
+        ? "Requires official review first, and is disabled for fictional sample datasets."
+        : "Issue a formal public health notice after official review.",
+    }),
+  },
 ];
 
 function extractLabel(el) {
@@ -71,49 +191,85 @@ function extractLabel(el) {
     el.getAttribute("placeholder") ||
     el.textContent ||
     "";
-  return raw.replace(/\s+/g, " ").trim().slice(0, 90);
+  return raw.replace(/\s+/g, " ").trim().slice(0, 72);
 }
 
-function describeElement(el, roleId) {
+function describeElement(el) {
   const label = extractLabel(el);
   if (!label) return null;
 
-  const matched = HINTS.find(
-    (h) => h.roles.includes(roleId) && h.match.test(label)
-  );
-  if (matched) return matched;
+  for (const rule of RULES) {
+    if (rule.test(el, label)) {
+      return rule.describe(el, label);
+    }
+  }
 
-  const roleName = ROLE_LABELS[roleId] || "Stakeholder";
-  if (el.closest("aside, nav")) {
-    return {
-      title: label,
-      use: `Navigate to the ${label} section.`,
-      role: `${roleName} — Switches workspace view within this portal.`,
-    };
-  }
   if (el.matches("button")) {
+    if (el.disabled) {
+      return {
+        title: label,
+        text: el.getAttribute("title") || "Complete the required step first to use this option.",
+      };
+    }
     return {
       title: label,
-      use: `Trigger the "${label}" action in this workspace.`,
-      role: `${roleName} — Updates fictional demo state in browser memory.`,
+      text: `Click "${label}" to complete this step in the sample portal.`,
     };
   }
-  if (el.matches("select, input")) {
+
+  if (el.matches("a")) {
     return {
       title: label,
-      use: `Filter or enter "${label}" data.`,
-      role: `${roleName} — Controls the current view or form submission.`,
+      text: `Open "${label}" to view more details.`,
     };
   }
+
+  if (el.matches("select")) {
+    return {
+      title: label,
+      text: "Choose an option from the list to update what is shown on this page.",
+    };
+  }
+
+  if (el.matches("input")) {
+    const type = el.getAttribute("type") || "text";
+    if (type === "date") {
+      return { title: label, text: "Pick a date to check availability or filter records." };
+    }
+    if (type === "search" || /search|filter/i.test(label)) {
+      return { title: "Search", text: "Type a name, medicine, or keyword to narrow down the list." };
+    }
+    return {
+      title: label,
+      text: `Enter ${label.toLowerCase()} here before saving or searching.`,
+    };
+  }
+
+  if (el.matches("table")) {
+    return {
+      title: "Summary Table",
+      text: "Shows organized sample details you can review or click to inspect.",
+    };
+  }
+
   return {
     title: label,
-    use: `Displays ${label} information and controls.`,
-    role: `${roleName} — Part of the ${roleName.toLowerCase()} operational workflow.`,
+    text: `View and manage ${label.toLowerCase()} details here.`,
   };
 }
 
 export default function DemoHoverGuide({ roleId, enabled }) {
   const [tip, setTip] = useState(null);
+
+  useEffect(() => {
+    const handleOtherTooltip = (event) => {
+      if (event.detail !== GUIDE_TOOLTIP_ID) {
+        setTip(null);
+      }
+    };
+    window.addEventListener(TOOLTIP_EVENT, handleOtherTooltip);
+    return () => window.removeEventListener(TOOLTIP_EVENT, handleOtherTooltip);
+  }, []);
 
   useEffect(() => {
     if (!enabled) {
@@ -137,22 +293,24 @@ export default function DemoHoverGuide({ roleId, enabled }) {
         setTip(null);
         return;
       }
-      const info = describeElement(candidate, roleId);
+      const info = describeElement(candidate);
       if (!info) {
         setTip(null);
         return;
       }
+
       const rect = candidate.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      const width = Math.min(320, vw - 24);
+      const width = Math.min(276, vw - 24);
       const left = Math.max(12, Math.min(rect.left, vw - width - 12));
-      const showBelow = rect.bottom + 120 < vh;
+      const showBelow = rect.bottom + 110 < vh;
       const top = showBelow
-        ? Math.min(rect.bottom + 8, vh - 120)
-        : Math.max(56, rect.top - 108);
+        ? Math.min(rect.bottom + 8, vh - 110)
+        : Math.max(56, rect.top - 96);
 
-      setTip({ ...info, left, top, width, roleLabel: ROLE_LABELS[roleId] || roleId });
+      window.dispatchEvent(new CustomEvent(TOOLTIP_EVENT, { detail: GUIDE_TOOLTIP_ID }));
+      setTip({ ...info, left, top, width });
     };
 
     const onOver = (e) => {
@@ -163,16 +321,30 @@ export default function DemoHoverGuide({ roleId, enabled }) {
       cancelAnimationFrame(raf);
       setTip(null);
     };
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") onLeave();
+    };
+    const onPointerDown = (e) => {
+      if (!(e.target instanceof Element) || !portal.contains(e.target)) {
+        onLeave();
+      }
+    };
 
     portal.addEventListener("mouseover", onOver);
     portal.addEventListener("focusin", onOver);
     portal.addEventListener("mouseleave", onLeave);
+    document.addEventListener("keydown", onKeyDown);
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("scroll", onLeave, true);
 
     return () => {
       cancelAnimationFrame(raf);
       portal.removeEventListener("mouseover", onOver);
       portal.removeEventListener("focusin", onOver);
       portal.removeEventListener("mouseleave", onLeave);
+      document.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("scroll", onLeave, true);
     };
   }, [roleId, enabled]);
 
@@ -185,15 +357,10 @@ export default function DemoHoverGuide({ roleId, enabled }) {
       style={{ left: `${tip.left}px`, top: `${tip.top}px`, width: `${tip.width}px` }}
     >
       <div className="demo-hover-tip-head">
-        <span className="demo-hover-tip-badge">{tip.roleLabel}</span>
+        <Info className="demo-hover-tip-icon" aria-hidden="true" />
         <strong>{tip.title}</strong>
       </div>
-      <p>
-        <b>Use:</b> {tip.use}
-      </p>
-      <p>
-        <b>Role:</b> {tip.role}
-      </p>
+      <p>{tip.text}</p>
     </div>
   );
 }

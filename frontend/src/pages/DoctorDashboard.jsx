@@ -83,10 +83,10 @@ function DoctorDashboard() {
     <div className="flex h-screen bg-slate-100 font-sans text-slate-800">
       <DoctorSidebar />
 
-      <main className="flex-1 overflow-y-auto p-8">
+      <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 lg:p-8">
         <div className="max-w-7xl mx-auto space-y-6">
           {/* Header */}
-          <div className="flex justify-between items-center bg-white p-6 rounded-2xl shadow-sm border border-slate-200">
+          <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4 bg-white p-4 sm:p-6 rounded-2xl shadow-sm border border-slate-200">
             <div>
               <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
                 Doctor EHR Workspace Overview

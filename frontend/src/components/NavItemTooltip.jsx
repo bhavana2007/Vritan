@@ -11,7 +11,7 @@ export default function NavItemTooltip({
   showInfoButton = true,
 }) {
   const [open, setOpen] = useState(false);
-  const [coords, setCoords] = useState({ top: 0, left: 0, width: 272 });
+  const [coords, setCoords] = useState({ top: 0, left: 0, width: 268 });
   const wrapperRef = useRef(null);
   const pinnedRef = useRef(false);
   const tooltipId = useId();
@@ -22,21 +22,21 @@ export default function NavItemTooltip({
     const rect = el.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const width = Math.min(280, vw - 24);
+    const width = Math.min(268, vw - 24);
 
-    // Place to the right of the sidebar item on desktop; below/within viewport on narrow screens
     const fitsRight = rect.right + 12 + width <= vw - 12;
     const left = fitsRight
       ? rect.right + 12
       : Math.max(12, Math.min(rect.left + 12, vw - width - 12));
     const top = fitsRight
-      ? Math.max(56, Math.min(rect.top, vh - 140))
-      : Math.min(rect.bottom + 6, vh - 140);
+      ? Math.max(56, Math.min(rect.top, vh - 130))
+      : Math.min(rect.bottom + 6, vh - 130);
 
     setCoords({ top, left, width });
   }, []);
 
   const show = useCallback(() => {
+    if (document.documentElement.dataset.demoGuide === "off") return;
     updatePosition();
     setOpen(true);
     window.dispatchEvent(new CustomEvent(TOOLTIP_EVENT, { detail: tooltipId }));
@@ -54,8 +54,18 @@ export default function NavItemTooltip({
         setOpen(false);
       }
     };
+    const handleGuideToggle = (event) => {
+      if (event.detail === false) {
+        pinnedRef.current = false;
+        setOpen(false);
+      }
+    };
     window.addEventListener(TOOLTIP_EVENT, handleOtherOpen);
-    return () => window.removeEventListener(TOOLTIP_EVENT, handleOtherOpen);
+    window.addEventListener("vritan-guide-toggle", handleGuideToggle);
+    return () => {
+      window.removeEventListener(TOOLTIP_EVENT, handleOtherOpen);
+      window.removeEventListener("vritan-guide-toggle", handleGuideToggle);
+    };
   }, [tooltipId]);
 
   useEffect(() => {
@@ -65,12 +75,17 @@ export default function NavItemTooltip({
         hide();
       }
     };
+    const handleKeyDown = (event) => {
+      if (event.key === "Escape") hide();
+    };
     const handleScrollOrResize = () => updatePosition();
     document.addEventListener("pointerdown", handleOutside);
+    document.addEventListener("keydown", handleKeyDown);
     window.addEventListener("scroll", handleScrollOrResize, true);
     window.addEventListener("resize", handleScrollOrResize);
     return () => {
       document.removeEventListener("pointerdown", handleOutside);
+      document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("scroll", handleScrollOrResize, true);
       window.removeEventListener("resize", handleScrollOrResize);
     };
@@ -131,13 +146,13 @@ export default function NavItemTooltip({
               left: `${coords.left}px`,
               width: `${coords.width}px`,
             }}
-            className="pointer-events-none fixed z-[200] rounded-xl border border-slate-200 bg-white p-3.5 text-left shadow-xl ring-1 ring-slate-900/5 transition-all duration-150"
+            className="pointer-events-none fixed z-[200] rounded-xl border border-blue-200 bg-white p-3 text-left shadow-lg ring-1 ring-blue-900/5 transition-all duration-150"
           >
-            <div className="mb-1 flex items-center gap-2">
-              <span className="h-2 w-2 rounded-full bg-blue-700" aria-hidden="true" />
+            <div className="mb-1 flex items-center gap-1.5">
+              <Info className="h-3.5 w-3.5 shrink-0 text-blue-600" aria-hidden="true" />
               <p className="text-xs font-bold text-slate-900">{title}</p>
             </div>
-            <p className="text-xs leading-relaxed text-slate-600">{description}</p>
+            <p className="text-xs leading-relaxed text-slate-700">{description}</p>
           </div>,
           document.body
         )}

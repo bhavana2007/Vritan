@@ -180,6 +180,10 @@ export default function Demo(){
   const [large,setLarge]=React.useState(false)
   const [guide,setGuide]=React.useState(true)
   useEffect(()=>{document.documentElement.style.fontSize=large?'18px':''},[large])
+  useEffect(()=>{
+    document.documentElement.dataset.demoGuide=guide?'on':'off'
+    window.dispatchEvent(new CustomEvent('vritan-guide-toggle',{detail:guide}))
+  },[guide])
   const [id,,,identity]=role
   const {pathname}=useLocation()
   const navigate=useNavigate()

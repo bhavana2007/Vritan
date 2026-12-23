@@ -3,294 +3,294 @@ export const STAKEHOLDER_NAV_DESCRIPTIONS = {
     dashboard: {
       title: "Dashboard",
       description:
-        "Your personal healthcare overview, bringing appointments, recent medical activity, and important updates together for easier care management.",
+        "See your upcoming appointments, recent prescriptions, and health updates in one place.",
     },
     appointments: {
       title: "Appointments",
       description:
-        "Book and manage healthcare appointments in one place, reducing scheduling difficulties and unnecessary hospital visits.",
+        "Book a new doctor visit or view, reschedule, and cancel your upcoming appointments.",
     },
     locations: {
       title: "Care Locations",
       description:
-        "Browse verified hospitals, clinics, laboratories, and pharmacies across the network to find trusted care nearby.",
+        "Find verified hospitals, clinics, labs, and pharmacies nearby when you need care.",
     },
     records: {
       title: "Medical Records",
       description:
-        "Access prescriptions, reports, and medical history securely, making health information easier to organize and share with authorized doctors.",
+        "Keep your prescriptions and medical reports together so you can find and share them easily.",
     },
     prescriptions: {
       title: "Prescriptions",
       description:
-        "View active digital prescriptions, verify QR codes, and explore equivalent medicine alternatives to support safe, affordable treatment.",
+        "View your digital prescriptions, show QR codes at pharmacies, and check affordable medicine options.",
     },
     diagnostics: {
       title: "Diagnostic Tests",
       description:
-        "Track ordered laboratory tests and review completed diagnostic reports without needing repeated follow-up trips.",
+        "Follow the progress of your lab tests and read completed results without extra trips.",
     },
     profile: {
       title: "Profile",
       description:
-        "Manage your personal health profile, emergency contacts, and demographic details so clinicians have accurate baseline information.",
+        "Keep your personal details, blood group, and emergency contact up to date for your doctors.",
     },
     settings: {
       title: "Settings",
       description:
-        "Control account preferences, password security, and workspace access to keep your health portal safe and personalized.",
+        "Update your password and account preferences to keep your health information safe.",
     },
     account: {
-      title: "Account & Workspaces",
+      title: "Account & Roles",
       description:
-        "Switch between linked family profiles or stakeholder workspaces and manage your unified Vritan account.",
+        "Switch between linked family profiles or other healthcare roles on Vritan.",
     },
   },
   doctor: {
     dashboard: {
       title: "Dashboard",
       description:
-        "Track today's appointments, waiting queue, and pending consent requests at a glance to keep clinical workflows moving smoothly.",
+        "See today's patient queue, upcoming visits, and record access requests at a glance.",
     },
     schedule: {
       title: "My Schedule",
       description:
-        "Configure weekly consultation hours, branch availability, and leave exceptions so patients only book valid open slots.",
+        "Set your clinic hours and days off so patients only book when you are available.",
     },
     appointments: {
       title: "Appointments",
       description:
-        "Review scheduled visits, start active consultations, and complete encounters with structured clinical documentation.",
+        "Start scheduled consultations, review visit details, and complete patient checkups.",
     },
     patients: {
       title: "Patients",
       description:
-        "Search patients, request chart access, and review authorized medical histories to support informed decisions while maintaining patient consent.",
+        "Review medical histories and reports for patients who have shared access with you.",
     },
     prescriptions: {
       title: "Prescriptions",
       description:
-        "Create, sign, and manage digital prescriptions with structured dosages and QR verification for safer pharmacy fulfillment.",
+        "Write and sign clear digital prescriptions that patients can take to any pharmacy.",
     },
     analytics: {
       title: "Analytics",
       description:
-        "Monitor consultation trends, common diagnoses, and follow-up completion rates to evaluate practice workload and outcomes.",
+        "See simple trends of your consultations, common diagnoses, and follow-up visits.",
     },
     profile: {
       title: "Profile",
       description:
-        "Maintain your verified clinician credentials, specialization, and clinic details shown to patients during discovery.",
+        "Keep your medical qualifications, specialty, and clinic details accurate for patients.",
     },
     settings: {
       title: "Settings",
       description:
-        "Update account preferences and security settings to protect clinical access across your practice.",
+        "Manage your account password and notification preferences.",
     },
     account: {
-      title: "Account & Workspaces",
+      title: "Account & Roles",
       description:
-        "Manage your Vritan identity and switch between authorized clinical, hospital, or administrative workspaces seamlessly.",
+        "Switch between your doctor portal and any other Vritan roles you use.",
     },
   },
   hospital_admin: {
     dashboard: {
       title: "Dashboard",
       description:
-        "Monitor hospital-wide activity, branch metrics, and operational summaries in one central command view for faster leadership decisions.",
+        "See a quick summary of hospital visits, departments, and staff activity in one place.",
     },
     doctors: {
       title: "Doctors",
       description:
-        "Review affiliated clinicians, assign departments, and inspect schedules to maintain balanced specialty coverage across branches.",
+        "View affiliated doctors, assign them to departments, and check their clinic schedules.",
     },
     departments: {
       title: "Departments",
       description:
-        "Create and organize clinical departments so patients and staff can route appointments to the right specialty.",
+        "Organize medical specialties so patients can book visits with the right department.",
     },
     branches: {
       title: "Branches",
       description:
-        "Manage hospital locations and branch status to keep multi-site clinical operations structured and up to date.",
+        "Keep your hospital locations and branch details accurate for patients and staff.",
     },
     appointments: {
       title: "Appointments",
       description:
-        "Oversee scheduled, confirmed, and completed visits across branches to identify bottlenecks and improve patient flow.",
+        "Track scheduled and completed visits across hospital branches to manage daily flow.",
     },
     patients: {
       title: "Patients",
       description:
-        "View registered patient encounters across your organization while respecting role-based access and privacy boundaries.",
+        "View patient visit summaries across your hospital while keeping medical records private.",
     },
     laboratories: {
       title: "Laboratories",
       description:
-        "Track affiliated diagnostic laboratories and order activity to coordinate timely test turnaround across departments.",
+        "See connected diagnostic labs and track how many tests are ordered.",
     },
     pharmacy: {
       title: "Pharmacy",
       description:
-        "Monitor connected pharmacies and prescription fulfillment activity to support seamless post-consultation medication access.",
+        "View connected pharmacies helping patients fill their prescriptions after visits.",
     },
     "medical-records": {
       title: "Medical Records",
       description:
-        "Review organization-level record counts and sharing status to verify clinical documentation completeness.",
+        "Check overall record counts and patient sharing status across the hospital.",
     },
     analytics: {
       title: "Analytics",
       description:
-        "Analyze appointment trends and department workload distribution to guide staffing and operational planning.",
+        "Review visit trends and department workload to help plan hospital staffing.",
     },
     settings: {
       title: "Settings",
       description:
-        "Configure organization preferences, access policies, and administrative controls for your hospital management workspace.",
+        "Update hospital administration preferences and account security settings.",
     },
     account: {
-      title: "Account & Workspaces",
+      title: "Account & Roles",
       description:
-        "Switch between organization administration and other authorized Vritan workspaces using a single verified account.",
+        "Switch between hospital management and other Vritan roles linked to your account.",
     },
   },
   lab_tech: {
     dashboard: {
       title: "Laboratory Analytics",
       description:
-        "Monitor upload volumes, processing status, and recent diagnostic activity to keep laboratory turnaround times on track.",
+        "See how many lab reports have been uploaded and processed recently.",
     },
     queue: {
       title: "Diagnostic Order Queue",
       description:
-        "Accept incoming test orders, update sample collection status, and release finalized results directly to patient and doctor charts.",
+        "Accept new lab test orders, update sample status, and send finished reports to patients.",
     },
     patients: {
       title: "Legacy Report Upload",
       description:
-        "Search patients and upload existing diagnostic PDFs or scans so historical lab results are preserved in their records.",
+        "Find a patient and upload older lab PDFs or scans so their history stays complete.",
     },
     history: {
       title: "Completed Reports",
       description:
-        "Review previously finalized and released laboratory reports to maintain a clear audit trail of diagnostic outputs.",
+        "Look back at finished lab reports that have already been shared with patients.",
     },
     profile: {
       title: "Profile",
       description:
-        "Maintain your verified laboratory credentials and facility details for accurate diagnostic attribution.",
+        "Keep your laboratory license and facility address up to date.",
     },
     settings: {
       title: "Settings",
       description:
-        "Manage laboratory account preferences, workflow defaults, and security settings for authorized technician access.",
+        "Update your lab account password and preference settings.",
     },
     account: {
-      title: "Account & Workspaces",
+      title: "Account & Roles",
       description:
-        "Manage your Vritan account and switch between authorized laboratory diagnostics or personal workspaces.",
+        "Switch between your laboratory portal and any other Vritan roles you hold.",
     },
   },
   pharmacist: {
     dashboard: {
       title: "Queue & Dispensing",
       description:
-        "Verify prescriptions, manage dispensing progress, and maintain fulfillment records to improve medication safety and traceability.",
+        "Scan prescription QR codes, prepare medicines, and keep clear dispensing records.",
     },
     alternatives: {
       title: "Substitution Requests",
       description:
-        "Review and approve or reject patient-consented brand substitution requests to ensure safe, affordable dispensing.",
+        "Review patient requests for equivalent medicine brands and approve or decline them safely.",
     },
     inventory: {
       title: "Inventory Batches",
       description:
-        "Record incoming medicine lots with batch numbers and expiry dates to track unexpired stock before dispensing.",
+        "Check available medicines, monitor stock levels, and record new batches with expiry dates.",
     },
     manual: {
       title: "Manual Prescription",
       description:
-        "Log external paper or clinic prescriptions for pharmacist review so walk-in orders remain tracked and auditable.",
+        "Enter paper prescriptions from outside clinics so walk-in orders stay tracked.",
     },
     account: {
-      title: "Account & Workspaces",
+      title: "Account & Roles",
       description:
-        "Manage your Vritan account and switch between pharmacy fulfillment and other authorized workspaces seamlessly.",
+        "Switch between your pharmacy portal and other Vritan roles linked to your account.",
     },
   },
   government_authority: {
     dashboard: {
       title: "Overview",
       description:
-        "View anonymized public health KPIs, switch datasets, and export aggregate reports for rapid situational awareness.",
+        "See summary disease numbers, switch sample datasets, and download anonymized health reports.",
     },
     surveillance: {
       title: "Geo Surveillance",
       description:
-        "Explore aggregated regional health trends to identify potential disease clusters while protecting individual patient privacy.",
+        "See which areas are reporting more cases of a disease while protecting patient privacy.",
     },
     trends: {
       title: "Trends & Forecasts",
       description:
-        "Analyze temporal disease progression, threshold rules, and statistical projections separately from confirmed case counts.",
+        "Follow case changes over time and view short-term projections separately from confirmed counts.",
     },
     outbreaks: {
       title: "Outbreak Response",
       description:
-        "Investigate threshold alerts, assign response officers, and record human verification before any outbreak declaration.",
+        "Review health alerts, assign response officers, and verify clusters before issuing notices.",
     },
     resources: {
       title: "Resources & Facilities",
       description:
-        "Monitor verified branches, clinicians, diagnostic lab demand, and pharmacy stock to assess regional healthcare capacity.",
+        "Check active hospital branches, doctors, lab demand, and pharmacy stock by region.",
     },
     account: {
-      title: "Account & Workspaces",
+      title: "Account & Roles",
       description:
-        "Manage your verified authority identity and switch between authorized public health or personal workspaces.",
+        "Switch between your public health portal and other Vritan roles on your account.",
     },
   },
   admin: {
     dashboard: {
       title: "Overview",
       description:
-        "Inspect platform-wide stakeholder counts, pending verifications, and recent governance activity in one administrative summary.",
+        "See total users, hospitals, pending approvals, and recent activity across Vritan.",
     },
     verification: {
       title: "Verification",
       description:
-        "Review pending clinician, hospital, lab, pharmacy, and authority applications to ensure only verified entities operate.",
+        "Check and approve applications from doctors, hospitals, labs, pharmacies, and health officials.",
     },
     accounts: {
       title: "Stakeholders",
       description:
-        "Search stakeholder accounts and manage suspension or reactivation actions to maintain platform trust and safety.",
+        "Search user accounts and pause or restore access when needed to keep Vritan safe.",
     },
     organizations: {
       title: "Organizations",
       description:
-        "Verify registered hospitals, branches, laboratories, and pharmacies across the Vritan healthcare network.",
+        "Review verified hospitals, branches, labs, and pharmacies in the healthcare network.",
     },
     audit: {
       title: "Audit log",
       description:
-        "Inspect immutable governance and security event logs to support compliance reviews and incident investigations.",
+        "Read a clear history of important account and verification actions for safety reviews.",
     },
     integrity: {
       title: "Data integrity",
       description:
-        "Check system-wide reference consistency and document signature health to catch anomalies early.",
+        "Check that records and digital signatures match properly with no missing links.",
     },
     health: {
       title: "System health",
       description:
-        "Monitor core service readiness, database connectivity, and operational diagnostics to confirm overall platform stability.",
+        "Confirm that core Vritan services are running smoothly.",
     },
     settings: {
       title: "Settings",
       description:
-        "Manage administrator account security, access policies, and governance configuration settings across the platform.",
+        "Manage administrator security and platform review preferences.",
     },
   },
 };

@@ -6,6 +6,7 @@ import { organizationApi } from "../api/organizationApi";
 import { BranchAffiliations } from "../components/LabAffiliations";
 import OrgAdminSidebar from "../components/OrgAdminSidebar";
 import { useAuth } from "../hooks/useAuth";
+import { formatIndianDate } from "../utils/dateTime";
 
 export default function HospitalDashboard() {
   const { user } = useAuth();
@@ -38,7 +39,7 @@ export default function HospitalDashboard() {
   return (
     <div className="min-h-screen bg-slate-50">
       <OrgAdminSidebar currentPage="dashboard" />
-      <main className="space-y-6 px-5 py-8 md:ml-64 md:px-8">
+      <main className="space-y-6 px-4 pt-6 pb-20 sm:px-5 md:ml-64 md:px-8 md:py-8">
         <header>
           <h1 className="text-2xl font-bold text-slate-900">Hospital Portal</h1>
           {orgId && <p className="mt-1 text-sm text-slate-600">{[user.hospital || user.name, user.branch_name].filter(Boolean).join(" · ")}</p>}
@@ -72,7 +73,7 @@ export default function HospitalDashboard() {
           <h2 className="font-semibold">Appointments over the past seven days</h2>
           <ul className="flex flex-wrap gap-3">
             {charts.appointment_trends.map(({ day, appointments }) => (
-              <li className="rounded bg-slate-100 px-3 py-2 text-sm" key={day}>{day} {appointments}</li>
+              <li className="rounded bg-slate-100 px-3 py-2 text-sm" key={day}>{formatIndianDate(day, day)}: <strong>{appointments}</strong></li>
             ))}
           </ul>
           <Link to="/org-admin/analytics" className="inline-block text-sm font-semibold text-blue-700 underline">View analytics</Link>

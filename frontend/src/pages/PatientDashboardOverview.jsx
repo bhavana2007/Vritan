@@ -4,6 +4,7 @@ import { usePatientProfile } from "../context/patientProfile";
 import { useNotifications } from "../context/notifications";
 import { patientApi } from "../api/patient";
 import LocationActions from "../components/LocationActions";
+import { formatIndianDate, formatIndianDateTime } from "../utils/dateTime";
 
 function maskPhone(phone) {
   if (!phone) return "";
@@ -13,16 +14,7 @@ function maskPhone(phone) {
 }
 
 function formatDateTime(value) {
-  if (!value) return "Not provided";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString(undefined, {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatIndianDateTime(value, "Not provided");
 }
 
 function PatientDashboardOverview() {
@@ -82,11 +74,12 @@ function PatientDashboardOverview() {
   }, [profileId, fetchAccessRequests]);
 
   useEffect(() => {
+    if (fetchNotifications) fetchNotifications(true);
     // Phase 16: Real-time Polling every 5 seconds
     const interval = setInterval(() => {
       fetchAccessRequests();
       if (refreshProfile) refreshProfile();
-      if (fetchNotifications) fetchNotifications();
+      if (fetchNotifications) fetchNotifications(true);
     }, 5000);
     
     return () => clearInterval(interval);
@@ -194,7 +187,7 @@ function PatientDashboardOverview() {
                   Dr. {dashboardSummary.upcoming_appointment.doctor_name || dashboardSummary.upcoming_appointment.doctor_id}
                 </p>
                 <p className="text-sm text-slate-600">
-                  {dashboardSummary.upcoming_appointment.date || dashboardSummary.upcoming_appointment.scheduled_date} at {dashboardSummary.upcoming_appointment.start_time || dashboardSummary.upcoming_appointment.scheduled_time}
+                  {formatIndianDate(dashboardSummary.upcoming_appointment.date || dashboardSummary.upcoming_appointment.scheduled_date)} at {dashboardSummary.upcoming_appointment.start_time || dashboardSummary.upcoming_appointment.scheduled_time}
                 </p>
                 {dashboardSummary.upcoming_appointment.hospital_name && (
                   <p className="text-xs font-medium text-slate-600">
@@ -372,11 +365,9 @@ function PatientDashboardOverview() {
             <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
               <span>🔔</span> System Alerts
             </h3>
-            {unreadCount > 0 && (
-              <span className="px-2 py-0.5 bg-rose-500 text-white text-xs font-bold rounded-full">
-                {unreadCount} New
-              </span>
-            )}
+            <span className={`px-2 py-0.5 text-xs font-bold rounded-full ${unreadCount > 0 ? "bg-rose-500 text-white" : "bg-slate-100 text-slate-600"}`}>
+              {unreadCount} New
+            </span>
           </div>
 
           {(() => {

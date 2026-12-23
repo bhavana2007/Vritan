@@ -287,7 +287,7 @@ export default function PharmacyDashboard() {
           )}
 
           {/* QR Verification Card */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm">
             <div className="mb-4 flex items-center gap-2.5">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-blue-50 text-blue-700">
                 <QrCode className="h-5 w-5" />
@@ -374,9 +374,9 @@ export default function PharmacyDashboard() {
           </section>
 
           {/* Main 2-Column Workspace: Orders List + Selected Order Detail */}
-          <div className="grid items-start gap-6 xl:grid-cols-12">
+          <div className="grid min-w-0 items-start gap-6 xl:grid-cols-12">
             {/* Orders Queue */}
-            <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-5">
+            <section className="min-w-0 space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-sm xl:col-span-5">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-base font-bold text-slate-900">Orders Queue</h2>
                 <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
@@ -428,15 +428,15 @@ export default function PharmacyDashboard() {
                       type="button"
                       key={item.order_uid}
                       onClick={() => select(item.order_uid)}
-                      className={`flex w-full items-center justify-between gap-3 rounded-xl border p-3.5 text-left transition ${
+                      className={`flex w-full min-w-0 flex-wrap items-center justify-between gap-2.5 sm:flex-nowrap sm:gap-3 rounded-xl border p-3.5 text-left transition ${
                         isSelected
                           ? "border-blue-500 bg-blue-50/70 ring-1 ring-blue-500"
                           : "border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50"
                       }`}
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-sm font-semibold text-slate-900">
+                        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                          <span className="break-words text-sm font-semibold text-slate-900">
                             {item.external_patient_name || "Digital prescription"}
                           </span>
                           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-600">
@@ -462,7 +462,7 @@ export default function PharmacyDashboard() {
             </section>
 
             {/* Selected Order Fulfillment Panel */}
-            <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm xl:col-span-7">
+            <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-sm xl:col-span-7">
               {!order ? (
                 <div className="flex flex-col items-center justify-center py-16 text-center">
                   <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-100 text-slate-400">

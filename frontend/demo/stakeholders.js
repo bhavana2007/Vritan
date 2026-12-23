@@ -7,8 +7,12 @@ const application={kind:'doctor',role:'doctor',id:2,applicant:'Riya Dev',public_
   registered_at:timestamp,submitted_at:timestamp,updated_at:timestamp,actions:{APPROVE:['documents_verified'],REJECT:['incomplete_documents']}}
 const audit=[{id:1,event_type:'sample_application_received',entity_id:2,actor_id:2,actor_role:'doctor',
   created_at:timestamp,category:'registration',status:'success'}]
-const accounts=[...allPatients,...doctors,...labs].map(person=>({id:person.id,name:person.name,
-  role:person.role||(labs.includes(person)?'lab_tech':'patient'),status:'active',verification:'verified'}))
+const accounts=[
+  ...allPatients.map(person=>({id:person.id,name:person.name,role:'patient',status:'active',verification:'verified'})),
+  ...doctors.map(person=>({id:person.id,name:person.name,role:'doctor',status:'active',verification:'verified'})),
+  {id:application.id,name:application.applicant,role:'doctor',status:'active',verification:'unverified'},
+  ...labs.map(person=>({id:person.id,name:person.name,role:'lab_tech',status:'active',verification:'verified'})),
+]
 const organizations=[
   ['hospital',hospital],
   ...branches.map(b=>['branch',b]),
@@ -60,14 +64,22 @@ export async function stakeholder(path,p,method,body){
   if(path.startsWith('/api/v1/government/'))return government(last,p,body)
   if(path.startsWith('/api/v1/medicines/'))return wrapped(medicineRequest(path,p,method,body,pharmacy,notify))
   if(path.startsWith('/prescriptions/verify/'))return verify(last,pharmacy)
-  if(path==='/admin/governance/dashboard')return {statistics:{patient_accounts:allPatients.length,patient_profiles:allPatients.length,
-    doctors:doctors.length,verified_doctors:doctors.length,hospitals:1,branches:branches.length,pharmacies:3,laboratories:labs.length,
-    pending_verifications:application.state==='UNDER_REVIEW'?1:0,appointments:visits.length,
-    unverified_doctors:Number(application.state==='UNDER_REVIEW'),verified_stakeholders:allPatients.length+doctors.length+labs.length,unverified_stakeholders:1,
-    accounts_not_suspended:accounts.filter(a=>a.status==='active').length,suspended_accounts:accounts.filter(a=>a.status==='suspended').length,
-    dispense_receipts:receipts.length,diagnostic_orders:orders.length,
-    diagnostic_result_versions:versions.length,medical_records:records.length,audit_events_30_days:audit.length,
-    prescriptions:rx.length,active_administrators:1},workflows:{doctor:{[application.state]:1}},recent:audit}
+  if(path==='/admin/governance/dashboard'){
+    const doctorAccounts=accounts.filter(a=>a.role==='doctor')
+    const verifiedDoctors=doctorAccounts.filter(a=>a.verification==='verified').length
+    const unverifiedDoctors=doctorAccounts.filter(a=>a.verification!=='verified').length
+    const verifiedStakeholders=accounts.filter(a=>a.verification==='verified').length
+    const unverifiedStakeholders=accounts.filter(a=>a.verification!=='verified').length
+    return {statistics:{patient_accounts:allPatients.length,patient_profiles:allPatients.length,
+      doctors:doctorAccounts.length,verified_doctors:verifiedDoctors,unverified_doctors:unverifiedDoctors,
+      hospitals:1,branches:branches.length,pharmacies:3,laboratories:labs.length,
+      pending_verifications:application.state==='UNDER_REVIEW'?1:0,appointments:visits.length,
+      verified_stakeholders:verifiedStakeholders,unverified_stakeholders:unverifiedStakeholders,
+      accounts_not_suspended:accounts.filter(a=>a.status==='active').length,suspended_accounts:accounts.filter(a=>a.status==='suspended').length,
+      dispense_receipts:receipts.length,diagnostic_orders:orders.length,
+      diagnostic_result_versions:versions.length,medical_records:records.length,audit_events_30_days:audit.length,
+      prescriptions:rx.length,active_administrators:1},workflows:{doctor:{[application.state]:1}},recent:audit}
+  }
   if(path.startsWith('/admin/')){
     if(last==='accounts')return page(accounts.filter(a=>match(a)&&filtered('role',a.role)&&filtered('status',a.status)&&filtered('verification',a.verification)))
     if(last==='verification')return page(organizations.filter(a=>match(a)&&filtered('kind',a.kind)&&filtered('state',a.status)))
@@ -88,6 +100,11 @@ export async function stakeholder(path,p,method,body){
       application.state=body.action==='APPROVE'?'APPROVED':'REJECTED'
       application.approval=application.state
       application.actions={}
+      const applicantAccount=accounts.find(a=>a.id===application.id&&a.role==='doctor')
+      if(applicantAccount){
+        applicantAccount.verification=application.state==='APPROVED'?'verified':'unverified'
+        if(application.state==='REJECTED')applicantAccount.status='rejected'
+      }
       logAction(body,application.id)
       return {message:'Demo review saved in this tab.'}
     }
@@ -123,7 +140,7 @@ export async function stakeholder(path,p,method,body){
       const metrics={summary:{branches:branches.length,laboratories:labs.length,pharmacies:3,ai_documents_processed:records.length,
         completed_appointments:visits.filter(v=>v.status==='Completed').length,today_appointments:visits.filter(v=>v.date===today()).length,
         doctors:doctors.length,active_patients:allPatients.length,departments:departments.length,total_appointments:visits.length},
-        charts:{appointment_trends:[-2,-1,0,1].map(i=>({day:today(i),appointments:visits.filter(v=>v.date===today(i)).length})),
+        charts:{appointment_trends:[-6,-5,-4,-3,-2,-1,0].map(i=>({day:today(i),appointments:visits.filter(v=>v.date===today(i)).length})),
         department_workload:departments.map(d=>({...d,department:d.name,patients:1})),
         department_distribution:[],doctor_performance:[]}}
       return wrapped({...metrics,data:metrics})

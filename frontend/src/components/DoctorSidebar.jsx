@@ -165,8 +165,10 @@ function DoctorSidebar({ currentPage }) {
           />
           <div className="relative flex-1 max-w-xs w-full h-full shadow-2xl z-10">
             <button
+              type="button"
+              aria-label="Close navigation menu"
               onClick={() => setMobileOpen(false)}
-            className="absolute top-4 right-4 p-2 text-slate-500 hover:text-slate-900 text-lg font-bold"
+              className="absolute top-4 right-4 z-20 p-2 rounded-lg bg-white/90 text-slate-600 hover:text-slate-900 text-lg font-bold"
             >
               ✕
             </button>

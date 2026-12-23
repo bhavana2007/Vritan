@@ -94,8 +94,12 @@ export const inventory=samples.flatMap(({id,original:a,candidate:b})=>[a,b].map(
   batch_number:'DEMO-'+(i?b.product_id:id),strength:a.strength,
   quantity:40,expiry_date:today(365),expires_on:today(365),available_quantity:40})))
 export const notices=[]
-export function notify(message){
-  notices.unshift({id:++seq,title:message,message,created_at:new Date().toISOString(),is_read:false})
+export function notify(message,{eventKey,type='info'}={}){
+  const key=eventKey||message
+  if(notices.some(n=>n.event_key===key||(eventKey==null&&!n.is_read&&n.message===message)))return null
+  const item={id:++seq,event_key:key,type,title:message,message,created_at:new Date().toISOString(),is_read:false}
+  notices.unshift(item)
+  return item
 }
 export function available(id,date,time){
   return !visits.some(v=>v.doctor_id==id&&v.date===date&&v.time===time&&v.status!=='Cancelled')
@@ -128,7 +132,10 @@ export function book(input){
       navigate_url:`https://www.google.com/maps/dir/?api=1&destination=${mapQuery}`,
     }}
   visits.unshift(visit)
-  notify('Demo visit confirmed with Dr '+d.name+' on '+date+' at '+time)
+  notify('Demo visit confirmed with Dr '+d.name+' on '+date+' at '+time,{
+    eventKey:`appointment-confirmed:${d.id}:${date}:${time}`,
+    type:'appointment',
+  })
   return visit
 }
 export const store={

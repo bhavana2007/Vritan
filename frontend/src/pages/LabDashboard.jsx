@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { API_BASE, parseFastApiDetail } from "../api";
 import { useAuth } from "../hooks/useAuth";
+import { formatIndianDateTime } from "../utils/dateTime";
 import { diagnosticStatuses, diagnosticsApi } from "../api/diagnostics";
 import LabSidebar from "../components/LabSidebar";
 
@@ -52,7 +53,7 @@ function LabDashboard() {
     return (
       <div className="flex min-h-screen bg-slate-50">
         <LabSidebar currentPage="dashboard" />
-        <main className="flex-1 ml-64 p-8 flex items-center justify-center">
+        <main className="flex-1 min-w-0 ml-64 p-4 sm:p-6 lg:p-8 flex items-center justify-center">
           <div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-teal-600"></div>
         </main>
       </div>
@@ -63,10 +64,10 @@ function LabDashboard() {
     <div className="flex min-h-screen bg-slate-50">
       <LabSidebar currentPage="dashboard" />
 
-      <main className="flex-1 ml-64 p-8">
+      <main className="flex-1 min-w-0 ml-64 p-4 sm:p-6 lg:p-8">
         <div className="max-w-6xl mx-auto">
           {/* Header */}
-          <div className="mb-8 flex justify-between items-center">
+          <div className="mb-8 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
             <div>
               <h1 className="text-3xl font-bold text-slate-900 tracking-tight">Diagnostics Dashboard</h1>
               <p className="mt-2 text-slate-600">Secure Laboratory Report Uploading & AI Auditing Hub</p>
@@ -144,7 +145,7 @@ function LabDashboard() {
                           </span>
                         </td>
                         <td className="py-4 px-2 text-slate-500 text-sm">
-                          {new Date(report.uploaded_at).toLocaleString()}
+                          {formatIndianDateTime(report.uploaded_at)}
                         </td>
                         <td className="py-4 px-2 text-slate-600 max-w-xs truncate text-sm">
                           {report.ai_summary || "Processing..."}

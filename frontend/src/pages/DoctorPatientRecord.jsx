@@ -5,6 +5,7 @@ import { API_BASE, parseFastApiDetail } from "../api";
 import { useAuth } from "../hooks/useAuth";
 import DoctorSidebar from "../components/DoctorSidebar";
 import MedicalRecordCard from "../components/MedicalRecordCard";
+import { formatIndianDateTime } from "../utils/dateTime";
 import SecureFileViewer from "../components/SecureFileViewer";
 import CountdownTimer from "../components/CountdownTimer";
 
@@ -99,7 +100,7 @@ function DoctorPatientRecord() {
   }, [hasConsent, patientUid, token]);
 
   const fetchMedicalRecords = useCallback(async () => {
-    if (!patientUid || !token) return;
+    if (!patientUid || !token || !hasConsent) return;
     const version = accessVersion.current;
 
     try {
@@ -124,10 +125,10 @@ function DoctorPatientRecord() {
     } catch (err) {
       console.error("Failed to fetch medical records:", err);
     }
-  }, [patientUid, token, recordSearch, recordSearchFilter]);
+  }, [patientUid, token, hasConsent, recordSearch, recordSearchFilter]);
 
   const fetchLabReports = useCallback(async () => {
-    if (!patientUid || !token) return;
+    if (!patientUid || !token || !hasConsent) return;
     const version = accessVersion.current;
 
     try {
@@ -152,11 +153,11 @@ function DoctorPatientRecord() {
     } catch (err) {
       console.error("Failed to fetch lab reports:", err);
     }
-  }, [patientUid, token, labDateFilter]);
+  }, [patientUid, token, hasConsent, labDateFilter]);
 
   const patientId = patientData?.id;
   const fetchPrescriptions = useCallback(async () => {
-    if (!patientId || !token) return;
+    if (!patientId || !token || !hasConsent) return;
     const version = accessVersion.current;
 
     try {
@@ -174,7 +175,7 @@ function DoctorPatientRecord() {
     } catch (err) {
       console.error("Failed to fetch prescriptions:", err);
     }
-  }, [token, patientId]);
+  }, [token, patientId, hasConsent]);
 
   useEffect(() => {
     if (!hasConsent) return;
@@ -239,16 +240,7 @@ function DoctorPatientRecord() {
   }
 
   function formatDateTime(value) {
-    if (!value) return "";
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) return value;
-    return date.toLocaleString(undefined, {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
+    return formatIndianDateTime(value, "");
   }
 
   function getAccessBadge(status) {
@@ -635,7 +627,20 @@ function DoctorPatientRecord() {
                       Search
                     </button>
                   </div>
-                  {medicalRecords.length === 0 ? (
+                  {!hasConsent ? (
+                    <div className="flex flex-col items-center justify-center py-12 text-center bg-rose-50/60 rounded-xl border border-rose-200 px-4">
+                      <p className="text-rose-700 font-semibold">
+                        {accessStatus?.status === "revoked"
+                          ? "Patient access has been revoked. You can no longer view these medical records."
+                          : "Patient consent is required to view these medical records."}
+                      </p>
+                      <p className="text-sm text-slate-600 mt-1">
+                        {accessStatus?.status === "revoked"
+                          ? "Request access again if you need to review this patient's records."
+                          : "Send an access request and wait for patient approval."}
+                      </p>
+                    </div>
+                  ) : medicalRecords.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
                       <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mb-4">
                         <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -685,7 +690,20 @@ function DoctorPatientRecord() {
                       Filter
                     </button>
                   </div>
-                  {labReports.length === 0 ? (
+                  {!hasConsent ? (
+                    <div className="flex flex-col items-center justify-center py-12 text-center bg-rose-50/60 rounded-xl border border-rose-200 px-4">
+                      <p className="text-rose-700 font-semibold">
+                        {accessStatus?.status === "revoked"
+                          ? "Patient access has been revoked. You can no longer view these lab reports."
+                          : "Patient consent is required to view these lab reports."}
+                      </p>
+                      <p className="text-sm text-slate-600 mt-1">
+                        {accessStatus?.status === "revoked"
+                          ? "Request access again if you need to review this patient's lab reports."
+                          : "Send an access request and wait for patient approval."}
+                      </p>
+                    </div>
+                  ) : labReports.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
                       <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mb-4">
                         <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -716,7 +734,20 @@ function DoctorPatientRecord() {
               {/* SECTION 7: Prescription History */}
               {activeTab === "prescription-history" && (
                 <div>
-                  {prescriptions.length === 0 ? (
+                  {!hasConsent ? (
+                    <div className="flex flex-col items-center justify-center py-12 text-center bg-rose-50/60 rounded-xl border border-rose-200 px-4">
+                      <p className="text-rose-700 font-semibold">
+                        {accessStatus?.status === "revoked"
+                          ? "Patient access has been revoked. You can no longer view this prescription history."
+                          : "Patient consent is required to view this prescription history."}
+                      </p>
+                      <p className="text-sm text-slate-600 mt-1">
+                        {accessStatus?.status === "revoked"
+                          ? "Request access again if you need to review this patient's prescriptions."
+                          : "Send an access request and wait for patient approval."}
+                      </p>
+                    </div>
+                  ) : prescriptions.length === 0 ? (
                     <div className="flex flex-col items-center justify-center py-12 text-center">
                       <div className="w-16 h-16 bg-slate-100 rounded-full flex items-center justify-center mb-4">
                         <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">

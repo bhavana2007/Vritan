@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { MapPin, Navigation, ExternalLink, AlertTriangle, CheckCircle2, Compass } from "lucide-react";
+import { MapPin, Navigation, ExternalLink, AlertTriangle, CheckCircle2 } from "lucide-react";
 
 function appendOriginToGoogleMapsUrl(baseUrl, manualOrigin, geoOrigin) {
   if (!baseUrl) return null;
@@ -69,7 +69,7 @@ export default function LocationActions({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <MapPin className="w-4 h-4 text-blue-600 shrink-0" />
-            <span className="font-bold text-slate-900 text-sm">{displayName}</span>
+            <span className="font-bold text-slate-900 text-sm break-words">{displayName}</span>
             {branchLabel && (
               <span className="text-xs font-semibold text-slate-600 bg-white px-2 py-0.5 rounded border border-slate-200">
                 {branchLabel}
@@ -81,9 +81,9 @@ export default function LocationActions({
               </span>
             )}
           </div>
-          <p className="text-xs text-slate-600 mt-1 leading-relaxed">{fullAddress}</p>
+          <p className="text-xs text-slate-600 mt-1 leading-relaxed break-words">{fullAddress}</p>
           {location.landmark && (
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5 break-words">
               <span className="font-semibold">Landmark:</span> {location.landmark}
             </p>
           )}
@@ -133,24 +133,14 @@ export default function LocationActions({
               </a>
             )}
             {finalDirectionsUrl && !disabledNavigation && (
-              <>
-                <a
-                  href={finalDirectionsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-50 border border-blue-200 text-blue-700 hover:bg-blue-100 transition-colors"
-                >
-                  <Compass className="w-3.5 h-3.5" /> Get Directions
-                </a>
-                <a
-                  href={finalDirectionsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors"
-                >
-                  <Navigation className="w-3.5 h-3.5" /> Navigate to Hospital
-                </a>
-              </>
+              <a
+                href={finalDirectionsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 text-white hover:bg-blue-700 transition-colors"
+              >
+                <Navigation className="w-3.5 h-3.5" /> Get Directions
+              </a>
             )}
             {showOriginControls && !disabledNavigation && (
               <button

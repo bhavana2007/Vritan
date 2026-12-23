@@ -161,7 +161,7 @@ function DoctorPrescriptions() {
     return (
       <div className="flex min-h-screen bg-gray-50">
         <DoctorSidebar currentPage="prescriptions" />
-        <main className="flex-1 ml-64 p-8">
+        <main className="flex-1 min-w-0 p-4 pt-20 sm:p-6 sm:pt-20 lg:p-8 lg:pt-8">
           <div className="max-w-4xl mx-auto">
             <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-6 text-yellow-800">
               <h2 className="text-xl font-semibold mb-2">Create Prescription</h2>
@@ -183,7 +183,7 @@ function DoctorPrescriptions() {
     return (
       <div className="flex min-h-screen bg-gray-50">
         <DoctorSidebar currentPage="prescriptions" />
-        <main className="flex-1 ml-64 p-8">
+        <main className="flex-1 min-w-0 p-4 pt-20 sm:p-6 sm:pt-20 lg:p-8 lg:pt-8">
           <div className="max-w-4xl mx-auto">
             <button
               onClick={handleBackToList}

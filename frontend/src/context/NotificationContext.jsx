@@ -4,28 +4,27 @@ import { useAuth } from '../hooks/useAuth';
 
 import { NotificationContext } from './notifications';
 
+function dedupeNotifications(list) {
+  const seen = new Set();
+  return list.filter((item) => {
+    if (!item) return false;
+    const key = item.event_key || item.id;
+    if (key != null) {
+      if (seen.has(key)) return false;
+      seen.add(key);
+    }
+    return true;
+  });
+}
+
 export function NotificationProvider({ children }) {
   const { token } = useAuth();
   const [notifications, setNotifications] = useState([]);
-  const [unreadCount, setUnreadCount] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [hasFetched, setHasFetched] = useState(false);
 
-  // Eagerly fetch unread count on login
-  useEffect(() => {
-    if (!token) return;
-    let mounted = true;
-    notificationsApi.getUnreadCount()
-      .then(data => {
-        if (mounted) setUnreadCount((data && data.count) || 0);
-      })
-      .catch(err => {
-        console.error("Failed to eagerly fetch unread count:", err);
-        if (mounted) setUnreadCount(0);
-      });
-    return () => { mounted = false; };
-  }, [token]);
+  const unreadCount = notifications.filter(n => n && !n.is_read).length;
 
   const fetchNotifications = useCallback(async (force = false) => {
     if (!token) return;
@@ -35,25 +34,28 @@ export function NotificationProvider({ children }) {
       setLoading(true);
       setError(null);
       const data = await notificationsApi.getNotifications();
-      const list = Array.isArray(data) ? data : [];
+      const list = dedupeNotifications(Array.isArray(data) ? data : []);
       setNotifications(list);
       setHasFetched(true);
-      setUnreadCount(list.filter(n => n && !n.is_read).length);
     } catch (err) {
       console.error("Failed to fetch notifications inside context:", err);
       setNotifications([]);
-      setUnreadCount(0);
       setError(err instanceof Error ? err.message : 'Could not load notifications');
     } finally {
       setLoading(false);
     }
   }, [token, hasFetched]);
 
+  // Eagerly fetch notifications on login so count and list stay synchronized
+  useEffect(() => {
+    if (!token) return;
+    fetchNotifications(true);
+  }, [token, fetchNotifications]);
+
   const markAsRead = async (id) => {
     try {
       await notificationsApi.markAsRead(id);
       setNotifications(prev => (Array.isArray(prev) ? prev.map(n => n.id === id ? { ...n, is_read: true } : n) : []));
-      setUnreadCount(prev => Math.max(0, prev - 1));
     } catch (err) {
       console.error("Failed to mark as read", err);
     }
@@ -63,7 +65,6 @@ export function NotificationProvider({ children }) {
     try {
       await notificationsApi.markAllAsRead();
       setNotifications(prev => (Array.isArray(prev) ? prev.map(n => ({ ...n, is_read: true })) : []));
-      setUnreadCount(0);
     } catch (err) {
       console.error("Failed to mark all as read", err);
     }

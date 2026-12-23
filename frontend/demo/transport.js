@@ -43,8 +43,25 @@ function route(path,p,method,body){
     return {message:'Request sent to the demo patient.'}
   }
   if(path.includes('notifications')){
-    if(write)notices.forEach(item=>{item.is_read=true})
-    return last==='unread-count'?{count:notices.filter(n=>!n.is_read).length}:notices
+    if(write){
+      if(last==='read-all'){
+        notices.forEach(item=>{item.is_read=true})
+      }else if(last==='read'){
+        const targetId=Number(parts.at(-2))
+        const target=notices.find(item=>item.id===targetId)
+        if(target)target.is_read=true
+      }else{
+        notices.forEach(item=>{item.is_read=true})
+      }
+    }
+    const unread=notices.filter(n=>!n.is_read)
+    if(path==='/notifications/unread'){
+      return {data:{count:unread.length,latest:unread.slice(0,5)}}
+    }
+    if(path==='/notifications'){
+      return {data:{items:notices.map(n=>({...n,notification_uid:String(n.id),read_at:n.is_read?n.created_at:null}))}}
+    }
+    return last==='unread-count'?{count:unread.length}:notices
   }
   if(path==='/patient/records')return searchRecords(records,p)
   if(path==='/records/upload'){
@@ -84,7 +101,7 @@ function route(path,p,method,body){
   if(path.startsWith('/doctor/patient/')){
     const matchedPatient=allPatients.find(item=>[item.uid,String(item.id)].includes(parts[3]))
     if(!matchedPatient)throw Error('Select a valid sample patient.')
-    if(last==='access-status')return consent
+    if(last==='access-status')return consent.status==='approved'&&Date.parse(consent.expires_at)<=Date.now()?{...consent,status:'expired'}:consent
     if(parts.length===4)return matchedPatient
     if(!approved)throw Error('Demo patient consent required.')
     if(last==='full-record')return matchedPatient

@@ -23,7 +23,7 @@ export function Sidebar({ activeTab, setActiveTab, user, onLogout }) {
         </div>
       </div>
 
-      <nav aria-label="Governance" className="grid grid-cols-2 gap-1 px-4 py-3 sm:grid-cols-4 lg:block lg:flex-1 lg:space-y-1.5 lg:overflow-y-auto lg:py-6">
+      <nav aria-label="Governance" className="grid grid-cols-2 gap-1.5 px-3 py-3 sm:grid-cols-3 md:grid-cols-4 lg:block lg:flex-1 lg:space-y-1.5 lg:overflow-y-auto lg:px-4 lg:py-6">
         {menuItems.map((item) => {
           const desc = getNavDescription("admin", item.id);
           return (
@@ -31,14 +31,14 @@ export function Sidebar({ activeTab, setActiveTab, user, onLogout }) {
               <button
                 onClick={() => setActiveTab(item.id)}
                 aria-current={activeTab === item.id ? "page" : undefined}
-                className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-bold transition-all ${
+                className={`w-full min-w-0 flex items-center gap-1.5 lg:gap-3 px-2 lg:px-4 py-2.5 lg:py-3 rounded-xl text-[11px] sm:text-xs font-bold transition-all ${
                   activeTab === item.id
                     ? "bg-blue-50 text-blue-800 border border-blue-200 shadow-sm"
                     : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
                 }`}
               >
-                <span className="text-base" aria-hidden="true">{item.icon}</span>
-                <span className="truncate">{item.label}</span>
+                <span className="text-sm lg:text-base shrink-0" aria-hidden="true">{item.icon}</span>
+                <span className="min-w-0 text-left leading-tight break-words lg:truncate">{item.label}</span>
               </button>
             </NavItemTooltip>
           );

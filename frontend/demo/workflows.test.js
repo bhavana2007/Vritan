@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {fetch as request,WebSocket as Assistant,localStorage} from './transport.js'
-import {today} from './store.js'
+import {today,notify} from './store.js'
 import {changeCode,codeFor,samePack,samples} from './prescriptions.js'
 import {STAKEHOLDER_NAV_DESCRIPTIONS} from '../src/config/stakeholderNavDescriptions.js'
 async function call(path,data,method=data?'POST':'GET'){
@@ -106,8 +106,8 @@ test('all stakeholder sidebar navigation items have concise meaningful descripti
     for(const [id,entry] of items){
       assert.ok(entry.title&&entry.title.trim().length>0,`${role}.${id} title`)
       const words=entry.description.trim().split(/\s+/).length
-      assert.ok(words>=12&&words<=35,`${role}.${id} word count (${words})`)
-      assert.doesNotMatch(entry.description,/click here|view dashboard/i)
+      assert.ok(words>=6&&words<=25,`${role}.${id} word count (${words})`)
+      assert.doesNotMatch(entry.description,/click here|view dashboard|workspace|browser memory|demo state|trigger|endpoint|api|component|route/i)
     }
   }
 })
@@ -124,4 +124,55 @@ test('every booked appointment includes verified hospital navigation and scaled 
   assert.ok(accountsRes.total>=25)
   const searchRes=await call('/doctor/patient-search?query=Vikram')
   assert.equal(searchRes[0].full_name,'Vikram Nair')
+})
+test('notification counts stay synchronized and duplicate notifications are prevented',async()=>{
+  const before=await call('/patient/notifications')
+  const unreadBefore=await call('/patient/notifications/unread-count')
+  assert.equal(unreadBefore.count,before.filter(n=>!n.is_read).length)
+  const first=notify('Sample reminder for Dr Sen',{eventKey:'test-reminder-1',type:'appointment'})
+  assert.ok(first)
+  const dup=notify('Sample reminder for Dr Sen',{eventKey:'test-reminder-1',type:'appointment'})
+  assert.equal(dup,null)
+  const second=notify('Sample reminder for Dr Das',{eventKey:'test-reminder-2',type:'appointment'})
+  assert.ok(second)
+  const afterAdd=await call('/patient/notifications')
+  const unreadAfterAdd=await call('/patient/notifications/unread-count')
+  assert.equal(unreadAfterAdd.count,afterAdd.filter(n=>!n.is_read).length)
+  await call(`/patient/notifications/${first.id}/read`,{},'PUT')
+  const unreadAfterOne=await call('/patient/notifications/unread-count')
+  assert.equal(unreadAfterOne.count,unreadAfterAdd.count-1)
+  await call('/patient/notifications/read-all',{},'PUT')
+  const unreadAfterAll=await call('/patient/notifications/unread-count')
+  assert.equal(unreadAfterAll.count,0)
+})
+test('consent revocation blocks doctor records and prescriptions until re-approved',async()=>{
+  const [patient]=await call('/doctor/patient-search?query=Asha')
+  const root='/doctor/patient/'+patient.uid
+  await call('/patient/access-requests/1/revoke',{})
+  const status=await call(root+'/access-status')
+  assert.equal(status.status,'revoked')
+  assert.equal((await request(root+'/records')).status,422)
+  assert.equal((await request(root+'/prescriptions')).status,422)
+  assert.equal((await request(root+'/ai-summary')).status,422)
+  await call('/doctor/request-access/'+patient.uid,{})
+  await call('/patient/access-requests/1/approve',{})
+  assert.equal((await call(root+'/access-status')).status,'approved')
+  assert.ok((await call(root+'/records')).length>0)
+  assert.ok((await call(root+'/prescriptions')).length>0)
+})
+test('admin doctor statistics and hospital 7-day chart stay consistent',async()=>{
+  const metrics=await call('/api/v1/organizations/11/metrics')
+  const trends=metrics.data.charts.appointment_trends
+  assert.equal(trends.length,7)
+  assert.ok(trends.every(t=>t.day<=today()))
+  const dashBefore=await call('/admin/governance/dashboard')
+  const statsBefore=dashBefore.statistics
+  assert.equal(statsBefore.doctors,statsBefore.verified_doctors+statsBefore.unverified_doctors)
+  assert.equal(statsBefore.unverified_doctors,1)
+  await call('/admin/governance/registrations/2/action',{action:'APPROVE',reason:'Verified in test'})
+  const dashAfter=await call('/admin/governance/dashboard')
+  const statsAfter=dashAfter.statistics
+  assert.equal(statsAfter.doctors,statsAfter.verified_doctors+statsAfter.unverified_doctors)
+  assert.equal(statsAfter.unverified_doctors,0)
+  assert.equal(statsAfter.verified_doctors,statsBefore.verified_doctors+1)
 })
