@@ -1,6 +1,6 @@
 import {patient,doctor,doctors,hospital,branch,departments,lab,consent,store,
   today,notices,records,rx,visits,slots,available,book} from './store.js'
-import {summarize,searchRecords,classify,readDocument} from './documents.js'
+import {summarize,searchRecords,classify,readDocument,sampleFile} from './documents.js'
 import {stakeholder} from './stakeholders.js'
 export { DemoVoice as WebSocket } from './voice.js'
 
@@ -24,7 +24,8 @@ function route(path,p,method,body){
   const write=method!=='GET'
   if(path.startsWith('/demo-files/'))return store.file(last)
   if(path==='/organizations/11/branches')return {data:{data:[branch]}}
-  if(path==='/organizations/11/pharmacies')return {data:{data:{pharmacies:[{id:1,name:'Cedar Pharmacy',status:'ACTIVE'}]}}}
+  if(path==='/organizations/11/pharmacies')return {data:{data:{pharmacies:[{id:14,name:'Cedar Pharmacy',
+    license_number:'SAMPLE-PH-14',email:'pharmacy@example.invalid',phone:'0000000000',status:'ACTIVE'}]}}}
   if(path==='/organizations/11/metrics')return stakeholder('/api/v1/organizations/11/metrics',p,method,body)
   if(path==='/patient/me'||path.startsWith('/lab/patient/'))return patient
   if(path==='/patient/dashboard-summary')return {upcoming_appointment:visits.find(v=>v.can_cancel),latest_prescription:rx[0],recent_record:records[0]}
@@ -60,8 +61,20 @@ function route(path,p,method,body){
       return record
     }
   }
-  if(path==='/patient/prescriptions'||path==='/prescriptions/doctor/my-prescriptions')return rx
-  if(path.startsWith('/prescriptions/')&&last==='1')return rx[0]
+  if(path==='/patient/prescriptions'||path==='/prescriptions/doctor/my-prescriptions')
+    return rx.filter(r=>matches(r,query)&&(!p.get('status')||p.get('status').toUpperCase()===r.status))
+  if(path.startsWith('/prescriptions/')&&last==='view'){
+    const r=rx.find(r=>r.prescription_id===parts[2])
+    if(r)return sampleFile('Prescription',[r.prescription_id,r.diagnosis,...r.medicines.map(m=>m.name+' '+m.dosage)].join('\n'),r.doctor_name)
+  }
+  if(path==='/lab/me')return lab
+  if(write&&['/profile/lab-tech','/profile/patient','/doctor/me'].includes(path)){
+    const target=path==='/profile/lab-tech'?lab:path==='/profile/patient'?patient:doctor
+    for(const [key,value] of Object.entries(body)){
+      if(typeof value==='string'&&/^(address|city|phone|state|district|mandal|municipality|ward|country|blood_group|emergency_contact|clinic_[a-z_]+)$/.test(key))target[key]=value
+    }
+    return target
+  }
   if(path==='/doctor/patient-search'||path==='/lab/patient-search')return matches(patient,query)?[patient]:[]
   if(path==='/doctor/patients/approved')return approved?[patient]:[]
   if(path==='/doctor/patients/pending-requests')return consent.status==='pending'?[patient]:[]
@@ -77,8 +90,9 @@ function route(path,p,method,body){
   }
   if(path==='/doctor/profile'||path==='/doctor/me')return doctor
   if(path==='/doctor/dashboard-stats')return {today_appointments:visits.filter(v=>v.date===today()).length,
-    waiting_queue:visits.filter(v=>v.status==='Waiting').length,pending_access_requests:0,
-    total_patients:approved?1:0,active_consultations:visits.filter(v=>v.status==='In Progress').length,prescriptions_today:rx.length}
+    waiting_queue:visits.filter(v=>v.status==='Waiting').length,pending_access_requests:Number(consent.status==='pending'),
+    total_patients:approved?1:0,active_consultations:visits.filter(v=>v.status==='In Progress').length,
+    prescriptions_today:rx.filter(r=>r.created_at.slice(0,10)===new Date().toISOString().slice(0,10)).length}
   if(path==='/doctor/recent-activity')return notices.map(n=>({...n,description:n.message,timestamp:n.created_at}))
   if(path.startsWith('/api/v1/doctor-schedule/')){
     if(path.includes('/exceptions')){

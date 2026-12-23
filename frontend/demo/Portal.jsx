@@ -4,9 +4,13 @@ import '../src/index.css'
 import './portal.css'
 import { AuthContext } from '../src/context/authContext'
 import { PatientProviders } from '../src/context/PatientProviders'
+import { NotificationProvider } from '../src/context/NotificationContext'
+import DoctorSidebar from '../src/components/DoctorSidebar'
+import OrgAdminSidebar from '../src/components/OrgAdminSidebar'
+import LabSidebar from '../src/components/LabSidebar'
+import PharmacySidebar from '../src/components/PharmacySidebar'
 import { useMedicalRecords } from '../src/context/medicalRecords'
 import PatientLayout from '../src/components/PatientLayout'
-import ErrorBoundary from '../src/components/ErrorBoundary'
 import VoiceAssistant from '../src/components/VoiceAgent/VoiceAssistant'
 import { patient, doctor, hospital, lab, store } from './store'
 import { sampleFile } from './documents'
@@ -51,9 +55,9 @@ const screens = import.meta.glob(['../src/pages/PatientDashboardOverview.jsx',
   '../src/pages/ManualPrescriptionEntry.jsx',
   '../src/pages/GovernmentDashboard.jsx',
   '../src/pages/Admin.jsx',
-  '../src/pages/NotificationCenter.jsx'])
+  '../src/pages/NotificationCenter.jsx'],{eager:true,import:'default'})
 const page = name => {
-  const Screen = React.lazy(screens['../src/pages/' + name + '.jsx'])
+  const Screen = screens['../src/pages/' + name + '.jsx']
   return <Screen />
 }
 const roles = [
@@ -66,15 +70,18 @@ const roles = [
   ['admin','Admin preview','/admin/verification',{name:'Demo reviewer',admin_role:'super_admin'}],
 ]
 const routes = (map) => Object.entries(map).map(([path,name]) => ({path,element:page(name)}))
-const OrgAppointments = React.lazy(() => import('../src/pages/organization/Appointments/Appointments'))
-const OrgPatients = React.lazy(() => import('../src/pages/organization/Patients/Patients'))
-const OrgAnalytics = React.lazy(() => import('../src/pages/organization/Analytics/Analytics'))
-const OrgRecords = React.lazy(() => import('../src/pages/organization/MedicalRecords/MedicalRecords'))
-const OrgLabs = React.lazy(() => import('../src/pages/organization/Laboratories/Laboratories'))
-const OrgPharmacies = React.lazy(() => import('../src/pages/organization/Pharmacies/Pharmacies'))
+const workspace=React.createContext(null)
+import OrgAppointments from '../src/pages/organization/Appointments/Appointments'
+import OrgPatients from '../src/pages/organization/Patients/Patients'
+import OrgAnalytics from '../src/pages/organization/Analytics/Analytics'
+import OrgRecords from '../src/pages/organization/MedicalRecords/MedicalRecords'
+import OrgLabs from '../src/pages/organization/Laboratories/Laboratories'
+import OrgPharmacies from '../src/pages/organization/Pharmacies/Pharmacies'
 const paths = [
   {path:'/dashboard',element:<PatientProviders><PatientLayout /></PatientProviders>,children:[
     {index:true, element:page('PatientDashboardOverview')},
+    {path:'settings',element:<Preferences/>},
+    {path:'account',element:<Preferences/>},
     {path:'records',element:<><Sample/>{page('PatientMedicalRecords')}</>},
     ...routes({appointments:'PatientAppointments',
       'appointments/:doctorId':'PatientAppointments', diagnostics:'PatientDiagnostics',
@@ -106,22 +113,52 @@ const paths = [
   {path:'/org-admin/medical-records',element:<OrgRecords/>},
   {path:'/org-admin/laboratories',element:<OrgLabs/>},
   {path:'/org-admin/pharmacy',element:<OrgPharmacies/>},
+  ...['/account','/doctor/settings','/org-admin/settings','/lab/settings'].map(path=>({path,element:<Preferences/>})),
   {path:'*',element:<Unavailable/>},
 ]
+function Preferences(){
+  const {role,switchRole,large,setLarge}=React.useContext(workspace)
+  const [id,title,,identity]=role
+  const Sidebar={doctor:DoctorSidebar,hospital_admin:OrgAdminSidebar,lab_tech:LabSidebar,pharmacist:PharmacySidebar}[id]
+  const navigate=useNavigate()
+  return <>
+    {Sidebar&&<Sidebar currentPage="settings"/>}
+    <main className={Sidebar?'p-5 lg:ml-64 lg:p-10':'p-4'}>
+      <h1 className="text-2xl font-bold">{title} settings</h1>
+      <section className="mt-5 p-5 rounded-xl border border-slate-200 bg-white space-y-4">
+        <h2 className="font-bold">{identity.name} · Fictional workspace</h2>
+        <p>Changes stay in this tab. Reset clears demo records and preferences. Account security is only available after signing in to VRITAN.</p>
+        <label className="block"><input type="checkbox" checked={large} onChange={()=>setLarge(!large)}/> Larger text</label>
+        <button onClick={()=>navigate(role[2])} className="text-blue-700 underline">Return to dashboard</button>
+      </section>
+      <h2 className="mt-6 font-bold">Account and workspaces</h2>
+      <div className="grid sm:grid-cols-2 gap-3 mt-3">
+        {roles.map(([key,name,,person])=><button key={key} onClick={()=>switchRole(key)} className="rounded-xl bg-blue-50 p-4 text-left text-blue-900 hover:bg-blue-100"><strong>{name}</strong> · {person.name}</button>)}
+      </div>
+    </main>
+  </>
+}
+class ErrorBoundary extends React.Component{
+  state={failed:false}
+  static getDerivedStateFromError(){return {failed:true}}
+  render(){return this.state.failed?<div role="alert" className="p-8">This demo page could not open. Choose another role above or <button className="underline" onClick={()=>location.reload()}>restart the demo</button>.</div>:this.props.children}
+}
 function Unavailable(){
   const navigate=useNavigate()
   return <div className="p-8"><h1 className="font-bold text-xl">This action requires a live account.</h1>
     <button className="text-blue-700 underline mt-4" onClick={()=>navigate(-1)}>Back to demo</button></div>
 }
 const shortcuts = {
-  patient:[['Medical records','/dashboard/records'],['Book appointment','/dashboard/appointments'],['Voice assistant','/voice']],
+  patient:[['Medical records','/dashboard/records'],['Prescriptions','/dashboard/prescriptions'],['Book appointment','/dashboard/appointments'],['Voice assistant','/voice']],
   doctor:[['Patient summary','/doctor/patient/'+patient.uid],['Search patients','/doctor/patients'],['Appointments','/doctor/appointments']],
-  hospital_admin:[['Doctors','/org-admin/doctors'],['Departments','/org-admin/departments'],['Appointments','/org-admin/appointments']],
-  lab_tech:[['Lab queue','/lab/queue'],['Upload report','/lab/upload']],
+  hospital_admin:[['Doctors','/org-admin/doctors'],['Departments','/org-admin/departments'],['Appointments','/org-admin/appointments'],['Staff','/org-admin/staff'],['Monitoring','/org-admin/monitoring']],
+  lab_tech:[['Lab queue','/lab/queue'],['Upload report','/lab/upload?patientId='+patient.id]],
 }
 export default function Demo(){
   const [role,setRole]=React.useState(roles[0])
   const [menu,setMenu]=React.useState(false)
+  const [large,setLarge]=React.useState(false)
+  useEffect(()=>{document.documentElement.style.fontSize=large?'18px':''},[large])
   const [id,,,identity]=role
   const {pathname}=useLocation()
   const navigate=useNavigate()
@@ -132,6 +169,7 @@ export default function Demo(){
     navigate(next[2], {replace:true})
   }
   useEffect(()=>{window.scrollTo(0,0)},[pathname])
+  useEffect(()=>{if(id==='patient'&&pathname==='/account')navigate('/dashboard/account',{replace:true})},[pathname,id,navigate])
   const user={id:1,verified:true,is_verified:true,verification_status:'approved',...identity,role:id}
   const context={user,token:'fictional-view',activeProfile:patient,activeProfileId:patient.id,
     profiles:[patient],logout:()=>window.location.assign('/'),switchProfile:()=>{},updateUser:()=>{}}
@@ -149,11 +187,11 @@ export default function Demo(){
     <div className={'portal '+id+(menu?' menu-open':'')} key={id}
       onClick={event=>{if(menu&&event.target.closest('aside button, aside a'))setMenu(false)}}>
       <AuthContext.Provider value={context}>
-        <ErrorBoundary key={pathname}>
-          <React.Suspense fallback={<p className="p-8">Opening portal…</p>}>
-            {content}
-          </React.Suspense>
-        </ErrorBoundary>
+        <workspace.Provider value={{role,switchRole,large,setLarge}}>
+          <ErrorBoundary key={pathname}>
+            {id==='patient'?content:<NotificationProvider>{content}</NotificationProvider>}
+          </ErrorBoundary>
+        </workspace.Provider>
       </AuthContext.Provider>
     </div>
   </>
