@@ -39,6 +39,8 @@
   .portal.doctor:has(.fixed.h-16) main { padding-top:5rem; }
 }
 @media(min-width:1024px){
+  /* The patient drawer becomes an in-flow sidebar below the role bar. */
+  .portal.patient .fixed.inset-y-0.lg\:relative { top:0; }
   .portal .lg\:h-screen { height:calc(100dvh - var(--tools)); }
 }
 @media(max-width:440px){
