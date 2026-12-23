@@ -1,4 +1,4 @@
-import {patient,doctor,doctors,hospital,branch,departments,lab,store,today,timestamp,
+import {patient,allPatients,doctor,doctors,hospital,branch,branches,departments,lab,labs,store,today,timestamp,
   notify,records,orders,rx,visits,pharmacy,inventory,consent} from './store.js'
 import {medicineRequest,samples,verify} from './prescriptions.js'
 
@@ -7,10 +7,15 @@ const application={kind:'doctor',role:'doctor',id:2,applicant:'Riya Dev',public_
   registered_at:timestamp,submitted_at:timestamp,updated_at:timestamp,actions:{APPROVE:['documents_verified'],REJECT:['incomplete_documents']}}
 const audit=[{id:1,event_type:'sample_application_received',entity_id:2,actor_id:2,actor_role:'doctor',
   created_at:timestamp,category:'registration',status:'success'}]
-const accounts=[patient,...doctors,lab].map(person=>({id:person.id,name:person.name,
-  role:person.role||(person===lab?'lab_tech':'patient'),status:'active',verification:'verified'}))
-const organizations=[['hospital',hospital],['branch',branch],['laboratory',lab],['pharmacy',{id:14,name:'Cedar Pharmacy'}]]
-  .map(([kind,org])=>({kind,id:org.id,name:org.name,status:'APPROVED',actions:{}}))
+const accounts=[...allPatients,...doctors,...labs].map(person=>({id:person.id,name:person.name,
+  role:person.role||(labs.includes(person)?'lab_tech':'patient'),status:'active',verification:'verified'}))
+const organizations=[
+  ['hospital',hospital],
+  ...branches.map(b=>['branch',b]),
+  ...labs.map(l=>['laboratory',l]),
+  ['pharmacy',{id:14,name:'Cedar Pharmacy'}],
+  ['pharmacy',{id:19,name:'Apollo Care Dispensary'}],
+].map(([kind,org])=>({kind,id:org.id,name:org.name,status:'APPROVED',actions:{}}))
 function logAction(body,id){
   audit.unshift({id:audit.length+1,event_type:body.action,created_at:new Date().toISOString(),entity_id:id,
     actor_id:1,actor_role:'admin',reason:body.reason,category:'governance',status:'success'})
@@ -55,10 +60,10 @@ export async function stakeholder(path,p,method,body){
   if(path.startsWith('/api/v1/government/'))return government(last,p,body)
   if(path.startsWith('/api/v1/medicines/'))return wrapped(medicineRequest(path,p,method,body,pharmacy,notify))
   if(path.startsWith('/prescriptions/verify/'))return verify(last,pharmacy)
-  if(path==='/admin/governance/dashboard')return {statistics:{patient_accounts:1,patient_profiles:1,
-    doctors:2,verified_doctors:2,hospitals:1,branches:1,pharmacies:1,laboratories:1,
+  if(path==='/admin/governance/dashboard')return {statistics:{patient_accounts:allPatients.length,patient_profiles:allPatients.length,
+    doctors:doctors.length,verified_doctors:doctors.length,hospitals:1,branches:branches.length,pharmacies:3,laboratories:labs.length,
     pending_verifications:application.state==='UNDER_REVIEW'?1:0,appointments:visits.length,
-    unverified_doctors:Number(application.state==='UNDER_REVIEW'),verified_stakeholders:5,unverified_stakeholders:1,
+    unverified_doctors:Number(application.state==='UNDER_REVIEW'),verified_stakeholders:allPatients.length+doctors.length+labs.length,unverified_stakeholders:1,
     accounts_not_suspended:accounts.filter(a=>a.status==='active').length,suspended_accounts:accounts.filter(a=>a.status==='suspended').length,
     dispense_receipts:receipts.length,diagnostic_orders:orders.length,
     diagnostic_result_versions:versions.length,medical_records:records.length,audit_events_30_days:audit.length,
@@ -115,9 +120,9 @@ export async function stakeholder(path,p,method,body){
       last==='pharmacy'?{orders:pharmacy.length,receipts:receipts.length}:counts())
     if(last==='laboratories')return wrapped({laboratories:[{...lab,status:'ACTIVE',branch_name:branch.name}]})
     if(last==='metrics'||last==='analytics'){
-      const metrics={summary:{branches:1,laboratories:1,pharmacies:1,ai_documents_processed:records.length,
+      const metrics={summary:{branches:branches.length,laboratories:labs.length,pharmacies:3,ai_documents_processed:records.length,
         completed_appointments:visits.filter(v=>v.status==='Completed').length,today_appointments:visits.filter(v=>v.date===today()).length,
-        doctors:doctors.length,active_patients:1,departments:departments.length,total_appointments:visits.length},
+        doctors:doctors.length,active_patients:allPatients.length,departments:departments.length,total_appointments:visits.length},
         charts:{appointment_trends:[-2,-1,0,1].map(i=>({day:today(i),appointments:visits.filter(v=>v.date===today(i)).length})),
         department_workload:departments.map(d=>({...d,department:d.name,patients:1})),
         department_distribution:[],doctor_performance:[]}}
@@ -139,15 +144,17 @@ export async function stakeholder(path,p,method,body){
       if(dept)return wrapped(Object.assign(dept,body))
     }
     if(last==='patients'){
-      const patients=[{...patient,branch_name:branch.name,latest_appointment_date:visits[0]?.date,
-        status:visits[0]?.status,email:'patient@example.invalid'}].filter(match)
+      const patients=allPatients.map((p,idx)=>({...p,branch_name:branches[idx%branches.length].name,
+        latest_appointment_date:visits[0]?.date||today(-idx),
+        status:idx===0?(visits[0]?.status||'Confirmed'):(idx%3===0?'Completed':'Confirmed'),
+        email:`patient${p.id}@example.invalid`})).filter(match)
       return wrapped({patients,total:patients.length})
     }
     if(last==='appointments'){
       const appointments=visits.filter(v=>match(v)&&filtered('status',v.status)&&(!p.get('branch_id')||v.branch_name===branch.name))
       return wrapped({appointments,total:appointments.length})
     }
-    if(!write)return wrapped(({branches:[branch],departments,doctors,invitations:[],staff:doctors,
+    if(!write)return wrapped(({branches,departments,doctors,invitations:[],staff:doctors,
       'medical-records':{records,total:records.length},'DEMO-11':hospital})[last]||[])
   }
   if(path==='/lab/dashboard-stats'){

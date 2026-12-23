@@ -6,20 +6,61 @@ export const today=(offset=0)=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/K
 export const hospital={id:11,organization_id:11,organization_vritan_id:'DEMO-11',name:'Cedar Hospital',
   organization_name:'Cedar Hospital',city:'Hyderabad',state:'Telangana',is_active:true,status:'ACTIVE'}
 export const branch={id:12,name:'Main Branch',branch_name:'Main Branch',is_default:true,
-  city:hospital.city,is_active:true,status:'ACTIVE',address:'Fictional Health Park'}
+  city:hospital.city,is_active:true,status:'ACTIVE',address:'Fictional Health Park, Jubilee Hills'}
+export const branches=[
+  branch,
+  {id:15,name:'North Wing',branch_name:'North Wing',is_default:false,city:hospital.city,is_active:true,status:'ACTIVE',address:'Secunderabad Medical Corridor'},
+  {id:16,name:'City Outpatient Center',branch_name:'City Outpatient Center',is_default:false,city:hospital.city,is_active:true,status:'ACTIVE',address:'Madhapur Health Hub'},
+]
 export const lab={id:13,name:'Cedar Diagnostics',full_name:'Nila Roy',email:'lab@example.invalid',
   employee_id:'SAMPLE-13',laboratory_license:'SAMPLE-LAB-13',laboratory_address:'Fictional Health Park',
   license_number:'SAMPLE-LAB-13',address:'Fictional Health Park',lab_name:'Cedar Diagnostics',laboratory_name:'Cedar Diagnostics',city:hospital.city}
+export const labs=[
+  lab,
+  {id:17,name:'Deccan Molecular Labs',full_name:'Raghavendra Rao',email:'deccan-lab@example.invalid',employee_id:'SAMPLE-17',laboratory_license:'SAMPLE-LAB-17',laboratory_address:'Secunderabad Medical Corridor',license_number:'SAMPLE-LAB-17',address:'Secunderabad Medical Corridor',lab_name:'Deccan Molecular Labs',laboratory_name:'Deccan Molecular Labs',city:hospital.city},
+  {id:18,name:'Metro Pathology Center',full_name:'Anjali Menon',email:'metro-lab@example.invalid',employee_id:'SAMPLE-18',laboratory_license:'SAMPLE-LAB-18',laboratory_address:'Madhapur Health Hub',license_number:'SAMPLE-LAB-18',address:'Madhapur Health Hub',lab_name:'Metro Pathology Center',laboratory_name:'Metro Pathology Center',city:hospital.city},
+]
 export const patient={id:1,uid:'VRN-001042',patient_uid:'VRN-001042',full_name:'Asha Rao',patient_name:'Asha Rao',
   name:'Asha Rao',mobile:'0000000000',gender:'Female',date_of_birth:'1992-08-03',age:34,blood_group:'O+',
   created_at:timestamp,relationship:'Self',city:hospital.city,state:hospital.state,address:'Cedar Park · Demo district'}
-export const departments=['Cardiology','General Medicine'].map((name,i)=>({id:21+i,branch_id:12,
-  name,department_name:name,branch_name:branch.name,is_active:true,status:'ACTIVE'}))
-export const doctors=['Mira Sen','Arun Das'].map((name,i)=>({id:31+i,user_id:31+i,doctor_id:31+i,
-  full_name:name,name,doctor_name:name,specialization:departments[i].name,department_name:departments[i].name,
-  department_id:21+i,branch_id:12,branch_name:branch.name,qualification:'MD',years_of_experience:8,
-  clinic_name:'Cedar Clinic',consultation_fee:500,role:'doctor',status:'ACTIVE',is_active:true,
-  email:'clinician'+i+'@example.invalid',city:hospital.city,practice_locations:[],rating:4.8}))
+export const extraPatients=[
+  ['VRN-001043','Vikram Nair','Male',41,'B+'],
+  ['VRN-001044','Meera Krishnan','Female',29,'A+'],
+  ['VRN-001045','Rohan Kulkarni','Male',52,'AB+'],
+  ['VRN-001046','Ananya Sharma','Female',26,'O-'],
+  ['VRN-001047','Karthik Reddy','Male',38,'A-'],
+  ['VRN-001048','Sneha Iyer','Female',45,'B-'],
+  ['VRN-001049','Siddharth Verma','Male',31,'O+'],
+  ['VRN-001050','Priya Menon','Female',60,'A+'],
+  ['VRN-001051','Arjun Deshmukh','Male',47,'B+'],
+  ['VRN-001052','Divya Joshi','Female',33,'AB-'],
+  ['VRN-001053','Nikhil Gupta','Male',24,'O+'],
+  ['VRN-001054','Kavya Bhat','Female',39,'A+'],
+  ['VRN-001055','Rahul Chatterjee','Male',56,'B+'],
+  ['VRN-001056','Pooja Hegde','Female',28,'O+'],
+].map(([uid,full_name,gender,age,blood_group],i)=>({
+  id:200+i,uid,patient_uid:uid,full_name,patient_name:full_name,name:full_name,
+  mobile:'90000000'+String(i+10),gender,date_of_birth:`${2026-age}-05-14`,age,blood_group,
+  created_at:timestamp,relationship:'Self',city:hospital.city,state:hospital.state,
+  address:`Sector ${i+2} · Demo district`,
+}))
+export const allPatients=[patient,...extraPatients]
+export const departments=['Cardiology','General Medicine','Pediatrics','Orthopedics','Neurology','Dermatology','Pulmonology'].map((name,i)=>({id:21+i,branch_id:12,
+  name,department_name:name,branch_name:branches[i%branches.length].name,is_active:true,status:'ACTIVE'}))
+export const doctors=[
+  'Mira Sen','Arun Das','Kavita Iyer','Suresh Menon','Deepak Verma','Neha Kapoor',
+  'Rajesh Nair','Pooja Kulkarni','Harish Reddy','Sunita Joshi','Amitabh Roy','Lakshmi Rao',
+].map((name,i)=>{
+  const dept=departments[i%departments.length]
+  const br=branches[i%branches.length]
+  return {id:31+i,user_id:31+i,doctor_id:31+i,
+    full_name:name,name,doctor_name:name,specialization:dept.name,department_name:dept.name,
+    department_id:dept.id,branch_id:br.id,branch_name:br.name,qualification:i%2===0?'MD':'MBBS, MS',
+    years_of_experience:6+(i%12),clinic_name:i<2?'Cedar Clinic':`${br.name} Clinic`,
+    consultation_fee:450+(i%4)*150,role:'doctor',status:'ACTIVE',is_active:true,
+    email:'clinician'+i+'@example.invalid',city:hospital.city,practice_locations:[],
+    rating:Number((4.6+(i%4)*0.1).toFixed(1))}
+})
 export const doctor=doctors[0]
 export const consent={id:1,doctor_name:doctor.name,hospital:hospital.name,status:'approved',created_at:timestamp,
   expires_at:new Date(Date.now()+3600000).toISOString()}
@@ -65,11 +106,27 @@ export function book(input){
   if(!d||!date||!slots.includes(time)||!available(d.id,date,time))throw Error('Please choose an available slot.')
   const id=++seq
   const type=input.appointment_type||'Telemedicine'
+  const facilityName=type==='Hospital'?hospital.name:(d.clinic_name||hospital.name)
+  const facilityBranch=type==='Hospital'?(d.branch_name||branch.name):'Outpatient Wing'
+  const fullAddress=`${branch.address}, ${hospital.city}, ${hospital.state}`
+  const mapQuery=encodeURIComponent(`${facilityName} ${hospital.city}`)
   const visit={id,appointment_uid:'DEMO-'+id,patient_id:patient.id,patient_uid:patient.uid,patient_name:patient.name,
     patient:patient.name,doctor_id:d.id,doctor_name:d.name,doctor:d.name,department_name:d.department_name,
-    hospital_name:type==='Hospital'?hospital.name:d.clinic_name,branch_name:type==='Hospital'?branch.name:null,
+    hospital_name:facilityName,branch_name:type==='Hospital'?facilityBranch:null,
     appointment_type:type,date,time,start_time:time,status:'Confirmed',token:'T-'+id,token_number:id,
-    can_start:true,can_cancel:true,created_at:new Date().toISOString()}
+    can_start:true,can_cancel:true,created_at:new Date().toISOString(),
+    location:{
+      location_name:facilityName,
+      branch_name:facilityBranch,
+      department_name:d.department_name,
+      full_address:fullAddress,
+      landmark:'Opposite Central Health Park',
+      location_verified:true,
+      location_verification_status:'VERIFIED',
+      view_url:`https://www.google.com/maps/search/?api=1&query=${mapQuery}`,
+      directions_url:`https://www.google.com/maps/dir/?api=1&destination=${mapQuery}`,
+      navigate_url:`https://www.google.com/maps/dir/?api=1&destination=${mapQuery}`,
+    }}
   visits.unshift(visit)
   notify('Demo visit confirmed with Dr '+d.name+' on '+date+' at '+time)
   return visit

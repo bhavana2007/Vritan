@@ -111,3 +111,17 @@ test('all stakeholder sidebar navigation items have concise meaningful descripti
     }
   }
 })
+test('every booked appointment includes verified hospital navigation and scaled demo users',async()=>{
+  const booked=await call('/api/v1/appointments/book',{doctor_id:33,date:today(3),time:'11:30 AM',appointment_type:'Telemedicine'})
+  assert.equal(booked.location?.location_verified,true)
+  assert.match(booked.location?.directions_url||'',/google\.com\/maps\/dir/)
+  assert.match(booked.location?.navigate_url||'',/google\.com\/maps\/dir/)
+  const doctorsRes=await call('/api/v1/organizations/11/doctors')
+  assert.ok(doctorsRes.data.length>=12)
+  const patientsRes=await call('/api/v1/organizations/11/patients')
+  assert.ok(patientsRes.data.patients.length>=15)
+  const accountsRes=await call('/admin/governance/accounts')
+  assert.ok(accountsRes.total>=25)
+  const searchRes=await call('/doctor/patient-search?query=Vikram')
+  assert.equal(searchRes[0].full_name,'Vikram Nair')
+})
