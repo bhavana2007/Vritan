@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {fetch as request,WebSocket as Assistant,localStorage} from './transport.js'
 import {today} from './store.js'
+import {changeCode,codeFor,samePack,samples} from './prescriptions.js'
 async function call(path,data,method=data?'POST':'GET'){
   const res=await request(path,{method,body:data})
   assert.equal(res.status,200,path)
@@ -10,8 +11,12 @@ async function call(path,data,method=data?'POST':'GET'){
 test('search, consent and chart summary use the same fictional documents',async()=>{
   const [patient]=await call('/doctor/patient-search?query=Asha')
   const root='/doctor/patient/'+patient.uid
-  assert.deepEqual((await call('/patient/records')).map(r=>r.document_type),['prescription','lab_report','xray'])
-  assert.equal((await call(root+'/ai-summary',{prompt:'List medications'})).summary,'Amlodipine 5 mg')
+  const types=(await call('/patient/records')).map(r=>r.document_type)
+  assert.equal(types.filter(type=>type==='prescription').length,6)
+  assert.ok(types.includes('lab_report')&&types.includes('xray'))
+  assert.match((await call(root+'/ai-summary',{prompt:'List medications'})).summary,/Amlodipine 5 mg.*Metformin 500 mg/)
+  assert.equal((await call('/patient/records?search=metformin+500')).length,1)
+  assert.equal((await call('/patient/records?search=arun+das')).length,3)
   assert.equal((await call(root+'/records?filter=medicine&q=amlodipine')).length,1)
   assert.equal((await call(root+'/records?filter=ocr&q=chest')).length,1)
   assert.match((await call(root+'/ai-summary')).latest_lab_report,/13.8/)
@@ -20,6 +25,41 @@ test('search, consent and chart summary use the same fictional documents',async(
   await call('/doctor/request-access/'+patient.uid,{})
   await call('/patient/access-requests/1/approve',{})
   assert.match((await call(root+'/ai-summary')).summary,/Amlodipine/)
+})
+test('only sample formulations get price matches and consented review',async()=>{
+  const base='/api/v1/medicines/'
+  for(const {original,candidate,recordId} of samples){
+    assert.ok(samePack(original,candidate))
+    for(const key of ['ingredient','strength','route','dosage_form','release_mechanism','pack_size','price']){
+      assert.equal(samePack(original,{...candidate,[key]:null}),false)
+    }
+    assert.equal(samePack(original,{...candidate,price:original.price}),false)
+    const {data}=await call(base+'records/'+recordId+'/alternatives')
+    assert.equal(data.summary.potential_savings_inr,original.price-candidate.price)
+  }
+  assert.deepEqual((await call(base+'records/999/alternatives')).data.items,[])
+  const {data}=await call(base+'prescriptions/SAMPLE-RX-2/alternatives')
+  const payload={prescription_id:2,original_medicine_name:data.items[0].original_medicine,requested_product_id:702}
+  const requests=base+'alternatives/requests'
+  assert.equal((await request(requests,{method:'POST',body:payload})).status,422)
+  const review=(await call(requests,{...payload,patient_consent_given:true})).data
+  const dispense='/api/v1/pharmacy/orders/SAMPLE-RX-2/dispense'
+  const body={quantities:{1:10},substitutions:{1:review.request_uid}}
+  assert.equal((await request(dispense,{method:'POST',body})).status,422)
+  await call(requests+'/'+review.request_uid+'/review',{decision:'APPROVED'})
+  assert.equal((await call(dispense,body)).data.status,'Dispensed')
+  assert.equal((await call('/prescriptions/verify/'+codeFor(2).token)).valid,false)
+})
+test('QR codes carry sample IDs only and revocation invalidates old codes',async()=>{
+  const token=codeFor(3).token
+  assert.match(token,/^SAMPLE-RX-3-V1$/)
+  const verify='/prescriptions/verify/'
+  assert.equal((await call(verify+token)).valid,true)
+  changeCode(3)
+  assert.equal((await call(verify+token)).valid,false)
+  changeCode(3)
+  assert.equal((await call(verify+token)).valid,false)
+  assert.equal((await call('/api/v1/pharmacy/orders/claim',{verification_id:codeFor(3).token})).data.order_uid,'SAMPLE-RX-3')
 })
 test('manual and assistant bookings reach doctor queue; collisions and cancellation',async()=>{
   const date=today(1)

@@ -41,11 +41,10 @@ export async function readDocument(file) {
 }
 
 export const examples=[
-  ['prescription','Prescription','Diagnosis: Hypertension\nAmlodipine 5 mg\nReview: sample follow-up'],
   ['report','Laboratory report','Complete blood count\nHaemoglobin: 13.8 g/dL\nWhite blood cells: 6.8 x 10^9/L'],
   ['scan','Radiology report','Chest X-ray\nFindings: Clear lung fields\nImpression: No focal opacity'],
 ]
-export function sampleFile(title='Prescription',text='Diagnosis: Demo follow-up\nVitamin D 400 IU'){
+export function sampleFile(title='Prescription',text='Diagnosis: Demo follow-up\nVitamin D 400 IU',clinician='Mira Sen'){
   const canvas=document.createElement('canvas')
   canvas.width=1280
   canvas.height=850
@@ -58,7 +57,7 @@ export function sampleFile(title='Prescription',text='Diagnosis: Demo follow-up\
   ctx.fillRect(70,145,1140,4)
   ctx.fillStyle='#172337'
   ctx.font='36px Arial'
-  ;['Patient: Asha Rao','Doctor: Mira Sen',...text.split('\n')].forEach((line,i)=>ctx.fillText(line,70,240+80*i))
+  ;['Patient: Asha Rao','Doctor: '+clinician,...text.split('\n')].forEach((line,i)=>ctx.fillText(line,70,240+80*i))
   ctx.font='bold 28px Arial'
   ctx.fillText('FICTIONAL SAMPLE    /    NOT FOR CLINICAL USE',70,770)
   return new Promise(resolve=>canvas.toBlob(blob=>resolve(new File([blob],title+'.png',{type:'image/png'}))))
@@ -91,8 +90,9 @@ export function searchRecords(records,params){
     if(params.get('type') && params.get('type')!==r.document_type)return false
     const fields={medicine:r.detected_medicines,condition:r.condition,ocr:r.ocr_text,type:r.document_type}
     const key=params.get('filter')
-    const value=Object.hasOwn(fields,key)?fields[key]:r
-    return !q||JSON.stringify(value||'').toLowerCase().includes(q)
+    const value=Object.hasOwn(fields,key)?fields[key]:[r.ocr_text,r.condition,r.doctor_name,r.original_filename,
+      r.document_type,r.notes,r.prescription_id,r.detected_medicines]
+    return !q||q.split(/\s+/).every(term=>JSON.stringify(value||'').toLowerCase().includes(term))
   })
 }
 
