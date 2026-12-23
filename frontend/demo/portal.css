@@ -1,0 +1,32 @@
+:root { --tools: 48px; }
+.demo-bar { display:flex; align-items:center; background:#122a51; color:white; padding:0 16px; height:var(--tools); gap:14px; font:600 13px system-ui,sans-serif; }
+.demo-bar strong { color:#a7f3d0; }
+.demo-bar select { color:#122a51; background:white; border-radius:7px; padding:6px 10px; font-weight:bold; }
+.demo-bar nav { flex:1; display:flex; gap:16px; }
+.demo-bar button,.demo-bar a,.demo-note button { cursor:pointer; padding:6px 0; }
+.demo-bar :is(button,a):hover { text-decoration:underline; }
+.portal { height:calc(100dvh - var(--tools)); overflow:auto; isolation:isolate; transform:translateZ(0); }
+.portal:has(#patient-main-content) { overflow:hidden; }
+.portal:has(#patient-main-content) .fixed.translate-x-full { visibility:hidden; }
+.portal #patient-main-content > .flex.flex-col.h-full { height:auto; }
+.portal #patient-main-content > .flex.flex-col.h-full > main { overflow:visible; }
+.portal .h-screen { height:calc(100dvh - var(--tools)); }
+.portal .min-h-screen { min-height:calc(100dvh - var(--tools)); }
+.demo-note { font-size:13px; font-weight:500; padding:10px 16px; background:#e0f2fe; color:#154785; border-radius:10px; margin-bottom:12px; }
+.demo-note button { margin:0 10px; font-weight:700; text-decoration:underline; }
+@media(max-width:850px){
+  .demo-bar { gap:10px; padding:0 10px; font-size:12px }
+  .demo-bar nav { display:none }
+  .demo-bar select { margin-right:auto; max-width:37vw; }
+  .portal #patient-main-content { padding:12px; }
+  .portal #patient-main-content main.p-8 { padding:8px 0; }
+  .portal #patient-main-content main .p-6 { padding:14px; }
+  .portal #patient-main-content .px-6 { padding-inline:12px; }
+  .portal #patient-main-content .grid-cols-2 { min-width:0; }
+  .portal #patient-main-content .inline-flex { max-width:100%; }
+}
+@media(max-width:440px){
+  .demo-bar strong span { display:none; }
+  .demo-bar strong::after { content:" · Fictional"; }
+}
+@media(max-width:340px){ .demo-bar strong::after { content:""; } }

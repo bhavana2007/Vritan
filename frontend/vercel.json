@@ -1,11 +1,12 @@
 {
   "framework": "vite",
   "installCommand": "npm ci",
-  "buildCommand": "npm run build -- --mode staging",
+  "buildCommand": "npm run build -- --mode staging && npm run build:demo",
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/demo", "destination": "/showcase/index.html" },
-    { "source": "/demo/", "destination": "/showcase/index.html" },
+    { "source": "/demo", "destination": "/showcase/demo/index.html" },
+    { "source": "/demo/", "destination": "/showcase/demo/index.html" },
+    { "source": "/showcase/index.html", "destination": "/showcase/demo/index.html" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "headers": [{

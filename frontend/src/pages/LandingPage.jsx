@@ -170,15 +170,18 @@ export function LandingPage() {
               ))}
             </nav>
 
-            <div className="hidden items-center gap-4 md:flex">
-              <Link to="/sign-in" className="text-xs font-bold text-slate-600 hover:text-blue-700 transition-colors">Sign In</Link>
-              <Button onClick={() => navigate("/join")}>Request Enterprise Access</Button>
+            <div className="ml-auto flex items-center gap-2 sm:gap-4 lg:ml-0">
+              <Link to="/sign-in" className="hidden md:block text-xs font-bold text-slate-600 hover:text-blue-700 transition-colors">Sign In</Link>
+              <a href="/demo" className="inline-flex min-h-10 items-center justify-center whitespace-nowrap rounded-xl bg-blue-700 px-3 sm:px-5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-blue-800 focus-ring">
+                Try Live Demo
+              </a>
+              <div className="hidden xl:block"><Button onClick={() => navigate("/join")}>Request Enterprise Access</Button></div>
             </div>
 
             <button
               type="button"
               onClick={() => setMobileMenuOpen((open) => !open)}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-black text-slate-700 md:hidden"
+              className="ml-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-black text-slate-700 md:hidden"
               aria-label="Toggle navigation"
             >
               Menu
