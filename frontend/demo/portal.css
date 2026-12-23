@@ -75,3 +75,16 @@
   .demo-bar:has(.demo-menu) strong::after { content:""; }
 }
 @media(max-width:340px){ .demo-bar strong::after { content:""; } }
+.demo-hover-tip {
+  position:fixed; z-index:200; pointer-events:none;
+  background:#0f172a; color:#f8fafc; border:1px solid #334155;
+  border-radius:12px; padding:10px 12px; font:12px/1.45 system-ui,sans-serif;
+  box-shadow:0 12px 28px rgba(15,23,42,.28);
+}
+.demo-hover-tip-head { display:flex; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap; }
+.demo-hover-tip-badge {
+  background:#1d4ed8; color:#eff6ff; font-size:10px; font-weight:700;
+  text-transform:uppercase; letter-spacing:.04em; padding:2px 6px; border-radius:6px;
+}
+.demo-hover-tip p { margin:2px 0; color:#cbd5e1; }
+.demo-hover-tip b { color:#f8fafc; }

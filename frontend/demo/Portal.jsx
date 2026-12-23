@@ -15,6 +15,7 @@ import GovernmentLayout from '../src/components/GovernmentLayout'
 import VoiceAssistant from '../src/components/VoiceAgent/VoiceAssistant'
 import { patient, doctor, hospital, lab, store } from './store'
 import { sampleFile } from './documents'
+import DemoHoverGuide from './DemoHoverGuide'
 
 // Import the same screens as App.jsx. No login, account management, live
 // routing, session restoration or provider credentials in this entry point.
@@ -177,6 +178,7 @@ export default function Demo(){
   const [role,setRole]=React.useState(roles[0])
   const [menu,setMenu]=React.useState(false)
   const [large,setLarge]=React.useState(false)
+  const [guide,setGuide]=React.useState(true)
   useEffect(()=>{document.documentElement.style.fontSize=large?'18px':''},[large])
   const [id,,,identity]=role
   const {pathname}=useLocation()
@@ -200,6 +202,7 @@ export default function Demo(){
       </select>
       <nav>{shortcuts[id]?.map(([title,path])=><button key={path} onClick={()=>navigate(path)}>{title}</button>)}</nav>
       {['pharmacist','lab_tech','government_authority'].includes(id) && <button className="demo-menu" aria-expanded={menu} onClick={()=>setMenu(!menu)}>{menu?'Close':'Menu'}</button>}
+      <button type="button" aria-pressed={guide} onClick={()=>setGuide(g=>!g)} title="Show use and role on hover">{guide?'Guide: On':'Guide: Off'}</button>
       <button onClick={()=>location.reload()} title="Clear this tab and restart">Reset</button>
       <a href="/">Exit</a>
     </header>
@@ -212,6 +215,7 @@ export default function Demo(){
           </ErrorBoundary>
         </workspace.Provider>
       </AuthContext.Provider>
+      <DemoHoverGuide roleId={id} enabled={guide} />
     </div>
   </>
 }
