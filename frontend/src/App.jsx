@@ -37,6 +37,8 @@ import LabSettings from "./pages/LabSettings";
 import LabNotifications from "./pages/LabNotifications";
 import LabQueue from "./pages/LabQueue";
 import PharmacyDashboard from "./pages/PharmacyDashboard";
+import PharmacyAlternatives from "./pages/PharmacyAlternatives";
+import PharmacyInventory from "./pages/PharmacyInventory";
 import ManualPrescriptionEntry from "./pages/ManualPrescriptionEntry";
 import HospitalDashboard from "./pages/HospitalDashboard";
 import { hospitalHomeRoute } from "./homeRoute";
@@ -54,7 +56,12 @@ import OrgAdminMedicalRecords from "./pages/organization/MedicalRecords/MedicalR
 import OrgAdminAnalytics from "./pages/organization/Analytics/Analytics";
 import HospitalOrganizationSettings from "./pages/organization/Settings/Settings";
 import NotificationCenter from "./pages/NotificationCenter";
+import GovernmentLayout from "./components/GovernmentLayout";
 import GovernmentDashboard from "./pages/GovernmentDashboard";
+import GovernmentSurveillance from "./pages/GovernmentSurveillance";
+import GovernmentTrends from "./pages/GovernmentTrends";
+import GovernmentOutbreaks from "./pages/GovernmentOutbreaks";
+import GovernmentResources from "./pages/GovernmentResources";
 import JoinVritan from "./pages/JoinVritan";
 import PatientRoutes from "./routes/patientRoutes";
 import PrescriptionVerificationPublic from "./pages/PrescriptionVerificationPublic";
@@ -340,6 +347,22 @@ function App() {
               }
             />
             <Route
+              path="/pharmacy/alternatives"
+              element={
+                <ProtectedRoute allowedRoles={["pharmacist", "admin"]}>
+                  <PharmacyAlternatives />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/pharmacy/inventory"
+              element={
+                <ProtectedRoute allowedRoles={["pharmacist", "admin"]}>
+                  <PharmacyInventory />
+                </ProtectedRoute>
+              }
+            />
+            <Route
               path="/pharmacy/manual-entry"
               element={
                 <ProtectedRoute allowedRoles={["pharmacist", "admin"]}>
@@ -461,13 +484,20 @@ function App() {
             />
             {/* Government Public Health Analytics */}
             <Route
-              path="/government/dashboard"
+              path="/government"
               element={
                 <ProtectedRoute allowedRoles={["government_authority", "admin"]}>
-                  <GovernmentDashboard />
+                  <GovernmentLayout />
                 </ProtectedRoute>
               }
-            />
+            >
+              <Route index element={<Navigate to="/government/dashboard" replace />} />
+              <Route path="dashboard" element={<GovernmentDashboard />} />
+              <Route path="surveillance" element={<GovernmentSurveillance />} />
+              <Route path="trends" element={<GovernmentTrends />} />
+              <Route path="outbreaks" element={<GovernmentOutbreaks />} />
+              <Route path="resources" element={<GovernmentResources />} />
+            </Route>
             {/* Unified Notification Center */}
             <Route
               path="/notifications"

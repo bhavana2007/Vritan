@@ -11,6 +11,7 @@ import LabSidebar from '../src/components/LabSidebar'
 import PharmacySidebar from '../src/components/PharmacySidebar'
 import { useMedicalRecords } from '../src/context/medicalRecords'
 import PatientLayout from '../src/components/PatientLayout'
+import GovernmentLayout from '../src/components/GovernmentLayout'
 import VoiceAssistant from '../src/components/VoiceAgent/VoiceAssistant'
 import { patient, doctor, hospital, lab, store } from './store'
 import { sampleFile } from './documents'
@@ -52,8 +53,14 @@ const screens = import.meta.glob(['../src/pages/PatientDashboardOverview.jsx',
   '../src/pages/LabNotifications.jsx',
   '../src/pages/LabQueue.jsx',
   '../src/pages/PharmacyDashboard.jsx',
+  '../src/pages/PharmacyAlternatives.jsx',
+  '../src/pages/PharmacyInventory.jsx',
   '../src/pages/ManualPrescriptionEntry.jsx',
   '../src/pages/GovernmentDashboard.jsx',
+  '../src/pages/GovernmentSurveillance.jsx',
+  '../src/pages/GovernmentTrends.jsx',
+  '../src/pages/GovernmentOutbreaks.jsx',
+  '../src/pages/GovernmentResources.jsx',
   '../src/pages/Admin.jsx',
   '../src/pages/NotificationCenter.jsx'],{eager:true,import:'default'})
 const page = name => {
@@ -103,10 +110,20 @@ const paths = [
     '/lab/dashboard':'LabDashboard','/lab/patients':'LabPatientSearch','/lab/upload':'LabUploadReport',
     '/lab/history':'LabUploadHistory','/lab/profile':'LabProfile','/lab/notifications':'LabNotifications',
     '/lab/queue':'LabQueue','/lab/orders':'LabQueue','/lab/collection':'LabQueue','/lab/results':'LabQueue',
-    '/pharmacy/dashboard':'PharmacyDashboard','/pharmacy/manual-entry':'ManualPrescriptionEntry',
-    '/government/dashboard':'GovernmentDashboard','/admin/verification':'Admin','/admin':'Admin',
+    '/pharmacy/dashboard':'PharmacyDashboard',
+    '/pharmacy/alternatives':'PharmacyAlternatives',
+    '/pharmacy/inventory':'PharmacyInventory',
+    '/pharmacy/manual-entry':'ManualPrescriptionEntry',
+    '/admin/verification':'Admin','/admin':'Admin',
     '/notifications':'NotificationCenter',
   }),
+  {path:'/government',element:<GovernmentLayout />,children:[
+    {path:'dashboard',element:page('GovernmentDashboard')},
+    {path:'surveillance',element:page('GovernmentSurveillance')},
+    {path:'trends',element:page('GovernmentTrends')},
+    {path:'outbreaks',element:page('GovernmentOutbreaks')},
+    {path:'resources',element:page('GovernmentResources')},
+  ]},
   {path:'/org-admin/appointments',element:<OrgAppointments/>},
   {path:'/org-admin/patients',element:<OrgPatients/>},
   {path:'/org-admin/analytics',element:<OrgAnalytics/>},
@@ -153,6 +170,8 @@ const shortcuts = {
   doctor:[['Patient summary','/doctor/patient/'+patient.uid],['Search patients','/doctor/patients'],['Appointments','/doctor/appointments']],
   hospital_admin:[['Doctors','/org-admin/doctors'],['Departments','/org-admin/departments'],['Appointments','/org-admin/appointments'],['Staff','/org-admin/staff'],['Monitoring','/org-admin/monitoring']],
   lab_tech:[['Lab queue','/lab/queue'],['Upload report','/lab/upload?patientId='+patient.id]],
+  pharmacist:[['Queue & dispensing','/pharmacy/dashboard'],['Substitutions','/pharmacy/alternatives'],['Inventory','/pharmacy/inventory'],['Manual Rx','/pharmacy/manual-entry']],
+  government_authority:[['Overview','/government/dashboard'],['Geo surveillance','/government/surveillance'],['Trends & forecasts','/government/trends'],['Outbreaks','/government/outbreaks'],['Resources','/government/resources']],
 }
 export default function Demo(){
   const [role,setRole]=React.useState(roles[0])
@@ -180,7 +199,7 @@ export default function Demo(){
         {roles.map(([key,name])=><option key={key} value={key}>{name}</option>)}
       </select>
       <nav>{shortcuts[id]?.map(([title,path])=><button key={path} onClick={()=>navigate(path)}>{title}</button>)}</nav>
-      {['pharmacist','lab_tech'].includes(id) && <button className="demo-menu" aria-expanded={menu} onClick={()=>setMenu(!menu)}>{menu?'Close':'Menu'}</button>}
+      {['pharmacist','lab_tech','government_authority'].includes(id) && <button className="demo-menu" aria-expanded={menu} onClick={()=>setMenu(!menu)}>{menu?'Close':'Menu'}</button>}
       <button onClick={()=>location.reload()} title="Clear this tab and restart">Reset</button>
       <a href="/">Exit</a>
     </header>

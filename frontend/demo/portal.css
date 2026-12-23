@@ -51,8 +51,8 @@
   .demo-bar { gap:10px; padding:0 10px; font-size:12px }
   .demo-bar nav { display:none }
   .demo-menu { display:block; }
-  .portal:is(.pharmacist,.lab_tech):not(.menu-open) aside.fixed { display:none; }
-  .portal:is(.pharmacist,.lab_tech) .ml-64 { margin-left:0; padding:16px; }
+  .portal:is(.pharmacist,.lab_tech,.government_authority):not(.menu-open) aside.fixed { display:none; }
+  .portal:is(.pharmacist,.lab_tech,.government_authority) .ml-64 { margin-left:0; padding:16px; }
   .demo-bar select { margin-right:auto; max-width:37vw; }
   .portal #patient-main-content { padding:12px; }
   .portal #patient-main-content main.p-8 { padding:8px 0; }
@@ -62,7 +62,7 @@
   .portal #patient-main-content .inline-flex { max-width:100%; }
 }
 @media(max-width:1023px){
-  .portal.doctor:has(.fixed.h-16) main { padding-top:5rem; }
+  .portal:is(.doctor,.pharmacist,.government_authority):has(.fixed.h-16) main { padding-top:5rem; }
 }
 @media(min-width:1024px){
   /* The patient drawer becomes an in-flow sidebar below the role bar. */
