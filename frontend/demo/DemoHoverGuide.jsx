@@ -131,9 +131,9 @@ export default function DemoHoverGuide({ roleId, enabled }) {
         return;
       }
       const candidate = target.closest(
-        "aside button, aside a, main button, main a, main select, main input, main section, main header, main form, main table"
+        "main button, main a, main select, main input, main section, main header, main form, main table"
       );
-      if (!candidate || !portal.contains(candidate)) {
+      if (!candidate || !portal.contains(candidate) || candidate.closest("aside")) {
         setTip(null);
         return;
       }

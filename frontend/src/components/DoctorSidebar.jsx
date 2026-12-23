@@ -3,6 +3,8 @@ import { useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import NotificationBell from "./NotificationBell";
+import NavItemTooltip from "./NavItemTooltip";
+import { getNavDescription } from "../config/stakeholderNavDescriptions";
 
 function DoctorSidebar({ currentPage }) {
   const navigate = useNavigate();
@@ -46,25 +48,32 @@ function DoctorSidebar({ currentPage }) {
       <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
         {menuItems.map((item) => {
           const isActive = currentPage === item.id || location.pathname === item.path;
+          const desc = getNavDescription("doctor", item.id);
           return (
-            <button
-              key={item.id}
-              onClick={() => {
-                navigate(item.path);
-                setMobileOpen(false);
-              }}
-              className={`w-full text-left px-4 py-3 rounded-xl transition-all duration-200 flex items-center gap-3.5 text-sm ${
-                isActive
-                  ? "bg-blue-50 text-blue-800 font-bold border border-blue-200 shadow-sm"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-medium"
-              }`}
-            >
-              <span className="text-lg">{item.icon}</span>
-              <span>{item.label}</span>
-            </button>
+            <NavItemTooltip key={item.id} title={desc?.title || item.label} description={desc?.description}>
+              <button
+                onClick={() => {
+                  navigate(item.path);
+                  setMobileOpen(false);
+                }}
+                className={`w-full text-left px-4 py-3 rounded-xl transition-all duration-200 flex items-center gap-3.5 text-sm ${
+                  isActive
+                    ? "bg-blue-50 text-blue-800 font-bold border border-blue-200 shadow-sm"
+                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-medium"
+                }`}
+              >
+                <span className="text-lg">{item.icon}</span>
+                <span className="truncate">{item.label}</span>
+              </button>
+            </NavItemTooltip>
           );
         })}
-        <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">Account and workspaces</Link>
+        <NavItemTooltip
+          title={getNavDescription("doctor", "account")?.title || "Account & Workspaces"}
+          description={getNavDescription("doctor", "account")?.description}
+        >
+          <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">Account and workspaces</Link>
+        </NavItemTooltip>
       </nav>
 
       {/* User Profile Footer */}
@@ -84,24 +93,34 @@ function DoctorSidebar({ currentPage }) {
         </div>
         
         <div className="space-y-1">
-          <button
-            onClick={() => {
-              navigate("/doctor/profile");
-              setMobileOpen(false);
-            }}
-            className="w-full px-3 py-2 rounded-lg text-xs font-bold text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm transition-all text-left flex items-center gap-2"
+          <NavItemTooltip
+            title={getNavDescription("doctor", "profile")?.title || "Profile"}
+            description={getNavDescription("doctor", "profile")?.description}
           >
-            <span>👤</span> Profile
-          </button>
-          <button
-            onClick={() => {
-              navigate("/doctor/settings");
-              setMobileOpen(false);
-            }}
-            className="w-full px-3 py-2 rounded-lg text-xs font-bold text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm transition-all text-left flex items-center gap-2"
+            <button
+              onClick={() => {
+                navigate("/doctor/profile");
+                setMobileOpen(false);
+              }}
+              className="w-full px-3 py-2 rounded-lg text-xs font-bold text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm transition-all text-left flex items-center gap-2"
+            >
+              <span>👤</span> Profile
+            </button>
+          </NavItemTooltip>
+          <NavItemTooltip
+            title={getNavDescription("doctor", "settings")?.title || "Settings"}
+            description={getNavDescription("doctor", "settings")?.description}
           >
-            <span>⚙️</span> Settings
-          </button>
+            <button
+              onClick={() => {
+                navigate("/doctor/settings");
+                setMobileOpen(false);
+              }}
+              className="w-full px-3 py-2 rounded-lg text-xs font-bold text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm transition-all text-left flex items-center gap-2"
+            >
+              <span>⚙️</span> Settings
+            </button>
+          </NavItemTooltip>
           <button
             onClick={handleLogout}
             className="w-full px-3 py-2 rounded-lg text-xs font-bold text-red-600 hover:bg-red-50 transition-all text-left flex items-center gap-2 mt-1"

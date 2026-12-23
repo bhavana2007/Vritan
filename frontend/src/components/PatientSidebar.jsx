@@ -2,6 +2,8 @@ import PrivateAvatar from "./PrivateAvatar";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import NotificationBell from "./NotificationBell";
+import NavItemTooltip from "./NavItemTooltip";
+import { getNavDescription } from "../config/stakeholderNavDescriptions";
 
 // Modern SVG Icons
 const Icons = {
@@ -104,42 +106,48 @@ function PatientSidebar({ currentPage, isCollapsed, onToggleCollapse }) {
       <nav className="flex-1 p-3 space-y-1.5 overflow-y-auto mt-2">
         {menuItems.map((item) => {
           const isActive = currentPage === item.id || location.pathname === item.path;
-          
+          const desc = getNavDescription("patient", item.id);
           return (
-            <button
+            <NavItemTooltip
               key={item.id}
-              onClick={() => navigate(item.path)}
-              aria-label={item.label}
-              title={isCollapsed ? item.label : undefined}
-              className={`group w-full flex items-center px-3 py-2.5 rounded-xl transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-blue-500 relative ${
-                isActive
-                  ? "bg-blue-50 text-blue-800 font-semibold shadow-sm border border-blue-200"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-              } ${isCollapsed ? 'justify-center' : 'gap-3 text-left'}`}
+              title={desc?.title || item.label}
+              description={desc?.description}
+              showInfoButton={!isCollapsed}
             >
-              {/* Active Indicator Line */}
-              {isActive && !isCollapsed && (
-                <div className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-blue-500 rounded-r-md" />
-              )}
-              
-              <span className={`flex-shrink-0 transition-colors ${isActive ? 'text-blue-700' : 'text-slate-400 group-hover:text-slate-600'}`}>
-                {Icons[item.icon]}
-              </span>
-              
-              {!isCollapsed && (
-                <span className="whitespace-nowrap flex-1">{item.label}</span>
-              )}
-
-              {/* Tooltip for collapsed state */}
-              {isCollapsed && (
-                <div className="absolute left-16 bg-slate-800 text-white text-xs px-2 py-1 rounded opacity-0 pointer-events-none group-hover:opacity-100 transition-opacity whitespace-nowrap z-50">
-                  {item.label}
-                </div>
-              )}
-            </button>
+              <button
+                onClick={() => navigate(item.path)}
+                aria-label={item.label}
+                className={`group w-full flex items-center px-3 py-2.5 rounded-xl transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-blue-500 relative ${
+                  isActive
+                    ? "bg-blue-50 text-blue-800 font-semibold shadow-sm border border-blue-200"
+                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                } ${isCollapsed ? 'justify-center' : 'gap-3 text-left'}`}
+              >
+                {/* Active Indicator Line */}
+                {isActive && !isCollapsed && (
+                  <div className="absolute left-0 top-1/2 -translate-y-1/2 w-1 h-6 bg-blue-500 rounded-r-md" />
+                )}
+                
+                <span className={`flex-shrink-0 transition-colors ${isActive ? 'text-blue-700' : 'text-slate-400 group-hover:text-slate-600'}`}>
+                  {Icons[item.icon]}
+                </span>
+                
+                {!isCollapsed && (
+                  <span className="whitespace-nowrap flex-1 truncate">{item.label}</span>
+                )}
+              </button>
+            </NavItemTooltip>
           );
         })}
-        <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">Account and workspaces</Link>
+        <NavItemTooltip
+          title={getNavDescription("patient", "account")?.title || "Account & Workspaces"}
+          description={getNavDescription("patient", "account")?.description}
+          showInfoButton={!isCollapsed}
+        >
+          <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">
+            {isCollapsed ? "⇄" : "Account and workspaces"}
+          </Link>
+        </NavItemTooltip>
       </nav>
 
       {/* Footer / Profile Section */}
@@ -190,33 +198,43 @@ function PatientSidebar({ currentPage, isCollapsed, onToggleCollapse }) {
           </div>
         )}
 
-        <button
-          onClick={() => navigate("/dashboard/profile")}
-          aria-label="Profile"
-          title={isCollapsed ? "Profile" : undefined}
-          className={`group w-full flex items-center px-3 py-2 rounded-lg text-sm transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-            currentPage === 'profile' || location.pathname === '/dashboard/profile'
-              ? "bg-blue-50 text-blue-800 font-semibold"
-              : "text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm"
-          } ${isCollapsed ? 'justify-center' : 'gap-3'}`}
+        <NavItemTooltip
+          title={getNavDescription("patient", "profile")?.title || "Profile"}
+          description={getNavDescription("patient", "profile")?.description}
+          showInfoButton={!isCollapsed}
         >
-          <span className={`${currentPage === 'profile' ? 'text-blue-700' : 'text-slate-400 group-hover:text-slate-600'}`}>{Icons.profile}</span>
-          {!isCollapsed && <span>Profile</span>}
-        </button>
+          <button
+            onClick={() => navigate("/dashboard/profile")}
+            aria-label="Profile"
+            className={`group w-full flex items-center px-3 py-2 rounded-lg text-sm transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+              currentPage === 'profile' || location.pathname === '/dashboard/profile'
+                ? "bg-blue-50 text-blue-800 font-semibold"
+                : "text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm"
+            } ${isCollapsed ? 'justify-center' : 'gap-3'}`}
+          >
+            <span className={`${currentPage === 'profile' ? 'text-blue-700' : 'text-slate-400 group-hover:text-slate-600'}`}>{Icons.profile}</span>
+            {!isCollapsed && <span>Profile</span>}
+          </button>
+        </NavItemTooltip>
         
-        <button
-          onClick={() => navigate("/dashboard/settings")}
-          aria-label="Settings"
-          title={isCollapsed ? "Settings" : undefined}
-          className={`group w-full flex items-center px-3 py-2 rounded-lg text-sm transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-            currentPage === 'settings' || location.pathname === '/dashboard/settings'
-              ? "bg-blue-50 text-blue-800 font-semibold"
-              : "text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm"
-          } ${isCollapsed ? 'justify-center' : 'gap-3'}`}
+        <NavItemTooltip
+          title={getNavDescription("patient", "settings")?.title || "Settings"}
+          description={getNavDescription("patient", "settings")?.description}
+          showInfoButton={!isCollapsed}
         >
-          <span className={`${currentPage === 'settings' ? 'text-blue-700' : 'text-slate-400 group-hover:text-slate-600'}`}>{Icons.settings}</span>
-          {!isCollapsed && <span>Settings</span>}
-        </button>
+          <button
+            onClick={() => navigate("/dashboard/settings")}
+            aria-label="Settings"
+            className={`group w-full flex items-center px-3 py-2 rounded-lg text-sm transition-all duration-200 outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
+              currentPage === 'settings' || location.pathname === '/dashboard/settings'
+                ? "bg-blue-50 text-blue-800 font-semibold"
+                : "text-slate-600 hover:bg-white hover:text-slate-900 hover:shadow-sm"
+            } ${isCollapsed ? 'justify-center' : 'gap-3'}`}
+          >
+            <span className={`${currentPage === 'settings' ? 'text-blue-700' : 'text-slate-400 group-hover:text-slate-600'}`}>{Icons.settings}</span>
+            {!isCollapsed && <span>Settings</span>}
+          </button>
+        </NavItemTooltip>
         
         <button
           onClick={handleLogout}

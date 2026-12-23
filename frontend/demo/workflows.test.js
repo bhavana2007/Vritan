@@ -3,6 +3,7 @@ import test from 'node:test'
 import {fetch as request,WebSocket as Assistant,localStorage} from './transport.js'
 import {today} from './store.js'
 import {changeCode,codeFor,samePack,samples} from './prescriptions.js'
+import {STAKEHOLDER_NAV_DESCRIPTIONS} from '../src/config/stakeholderNavDescriptions.js'
 async function call(path,data,method=data?'POST':'GET'){
   const res=await request(path,{method,body:data})
   assert.equal(res.status,200,path)
@@ -96,4 +97,17 @@ test('hospital, laboratory, pharmacy, government and review use isolated state',
   assert.equal((await call('/admin/governance/registrations')).total,1)
   assert.equal((await request('/admin/profile',{method:'POST'})).status,422)
   assert.equal(localStorage.getItem('medilocker_token'),null)
+})
+test('all stakeholder sidebar navigation items have concise meaningful descriptions',()=>{
+  const roles=['patient','doctor','hospital_admin','lab_tech','pharmacist','government_authority','admin']
+  for(const role of roles){
+    const items=Object.entries(STAKEHOLDER_NAV_DESCRIPTIONS[role]||{})
+    assert.ok(items.length>=4,`${role} should have sidebar descriptions`)
+    for(const [id,entry] of items){
+      assert.ok(entry.title&&entry.title.trim().length>0,`${role}.${id} title`)
+      const words=entry.description.trim().split(/\s+/).length
+      assert.ok(words>=12&&words<=35,`${role}.${id} word count (${words})`)
+      assert.doesNotMatch(entry.description,/click here|view dashboard/i)
+    }
+  }
 })

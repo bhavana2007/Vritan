@@ -3,6 +3,8 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../hooks/useAuth";
 import { hospitalHomeRoute } from "../homeRoute";
 import NotificationBell from "./NotificationBell";
+import NavItemTooltip from "./NavItemTooltip";
+import { getNavDescription } from "../config/stakeholderNavDescriptions";
 
 function OrgAdminSidebar({ currentPage }) {
   const navigate = useNavigate();
@@ -57,22 +59,29 @@ function OrgAdminSidebar({ currentPage }) {
       <nav className="flex-1 p-4 space-y-1 overflow-y-auto">
         {menuItems.filter((item) => !branchWorkspace || item.branch).map((item) => {
           const isActive = currentPage === item.id || location.pathname === item.path;
+          const desc = getNavDescription("hospital_admin", item.id);
           return (
-            <button
-              key={item.id}
-              onClick={() => { setExpanded(false); navigate(item.path); }}
-              className={`w-full text-left px-4 py-3 rounded-xl transition-all duration-200 flex items-center gap-3 ${
-                isActive
-                  ? "bg-blue-50 text-blue-800 font-semibold border border-blue-200"
-                  : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-              }`}
-            >
-              <span aria-hidden="true" className="text-lg opacity-80">{item.icon}</span>
-              <span>{item.label}</span>
-            </button>
+            <NavItemTooltip key={item.id} title={desc?.title || item.label} description={desc?.description}>
+              <button
+                onClick={() => { setExpanded(false); navigate(item.path); }}
+                className={`w-full text-left px-4 py-3 rounded-xl transition-all duration-200 flex items-center gap-3 ${
+                  isActive
+                    ? "bg-blue-50 text-blue-800 font-semibold border border-blue-200"
+                    : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
+              >
+                <span aria-hidden="true" className="text-lg opacity-80">{item.icon}</span>
+                <span className="truncate">{item.label}</span>
+              </button>
+            </NavItemTooltip>
           );
         })}
-        <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">Account and workspaces</Link>
+        <NavItemTooltip
+          title={getNavDescription("hospital_admin", "account")?.title || "Account & Workspaces"}
+          description={getNavDescription("hospital_admin", "account")?.description}
+        >
+          <Link to="/account" className="block rounded-lg px-3 py-2 text-sm font-medium hover:bg-slate-200/30">Account and workspaces</Link>
+        </NavItemTooltip>
       </nav>
 
       <div className="p-4 border-t border-slate-200 bg-slate-50/70">

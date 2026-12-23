@@ -12,6 +12,8 @@ import {
 } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
 import NotificationBell from "./NotificationBell";
+import NavItemTooltip from "./NavItemTooltip";
+import { getNavDescription } from "../config/stakeholderNavDescriptions";
 
 const MENU_ITEMS = [
   { id: "dashboard", label: "Queue & Dispensing", path: "/pharmacy/dashboard", Icon: ClipboardList },
@@ -35,7 +37,7 @@ export default function PharmacySidebar({ currentPage }) {
 
   const sidebarContent = (
     <div className="flex h-full flex-col border-r border-slate-200 bg-white text-slate-700">
-      <div className="flex items-center justify-between border-b border-slate-200 p-5">
+      <div className="flex items-center justify-between border-b border-slate-200 p-5 pr-12 lg:pr-5">
         <div className="flex items-center gap-3">
           <img src="/logo.png" alt="Vritan" className="h-9 w-9 object-contain" />
           <div>
@@ -51,35 +53,42 @@ export default function PharmacySidebar({ currentPage }) {
       <nav className="flex-1 space-y-1.5 overflow-y-auto p-4">
         {MENU_ITEMS.map(({ id, label, path, Icon }) => {
           const isActive = currentPage === id || location.pathname === path;
+          const desc = getNavDescription("pharmacist", id);
           return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => {
-                navigate(path);
-                setMobileOpen(false);
-              }}
-              className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm transition-all duration-150 ${
-                isActive
-                  ? "border border-blue-200 bg-blue-50 font-bold text-blue-800 shadow-sm"
-                  : "font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
-              }`}
-            >
-              <Icon className={`h-4 w-4 shrink-0 ${isActive ? "text-blue-700" : "text-slate-400"}`} />
-              <span className="truncate">{label}</span>
-            </button>
+            <NavItemTooltip key={id} title={desc?.title || label} description={desc?.description}>
+              <button
+                type="button"
+                onClick={() => {
+                  navigate(path);
+                  setMobileOpen(false);
+                }}
+                className={`flex w-full items-center gap-3 rounded-xl px-3.5 py-2.5 text-left text-sm transition-all duration-150 ${
+                  isActive
+                    ? "border border-blue-200 bg-blue-50 font-bold text-blue-800 shadow-sm"
+                    : "font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+                }`}
+              >
+                <Icon className={`h-4 w-4 shrink-0 ${isActive ? "text-blue-700" : "text-slate-400"}`} />
+                <span className="truncate">{label}</span>
+              </button>
+            </NavItemTooltip>
           );
         })}
 
         <div className="pt-3 mt-3 border-t border-slate-100">
-          <Link
-            to="/account"
-            onClick={() => setMobileOpen(false)}
-            className="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+          <NavItemTooltip
+            title={getNavDescription("pharmacist", "account")?.title || "Account & Workspaces"}
+            description={getNavDescription("pharmacist", "account")?.description}
           >
-            <Building2 className="h-4 w-4 shrink-0 text-slate-400" />
-            <span className="truncate">Account &amp; Workspaces</span>
-          </Link>
+            <Link
+              to="/account"
+              onClick={() => setMobileOpen(false)}
+              className="flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+            >
+              <Building2 className="h-4 w-4 shrink-0 text-slate-400" />
+              <span className="truncate">Account &amp; Workspaces</span>
+            </Link>
+          </NavItemTooltip>
         </div>
       </nav>
 
