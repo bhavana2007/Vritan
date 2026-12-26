@@ -164,7 +164,10 @@ async function run() {
     console.log("Passed Hospital Portal sign-in, legacy redirect, and branch-scoped mobile navigation.");
     step = "government navigation and medical record denial";
     const government = await login("government", "government", "/government/dashboard");
-    await government.getByRole("heading", { name: "Government Health Authority Portal" }).waitFor();
+    await government.getByRole("heading", { name: "Public Health Overview" }).waitFor();
+    await government.getByText(/NOT A REAL OUTBREAK/).first().waitFor();
+    await government.getByRole("link", { name: /Geographical Surveillance/ }).click();
+    await government.waitForURL((url) => url.pathname === "/government/surveillance");
     step = "government treatment filter and synthetic warning";
     const [treatment] = await Promise.all([
       government.waitForResponse((response) => {
@@ -178,7 +181,6 @@ async function run() {
     const treatmentData = await treatment.json();
     assert.equal(treatmentData.synthetic_warning, "SYNTHETIC DEMONSTRATION — NOT A REAL OUTBREAK");
     assert(treatmentData.minimum_cohort >= 5);
-    await government.getByText(/NOT A REAL OUTBREAK/).first().waitFor();
     assert.equal(await government.getByRole("button", { name: "Load 449 Nipah" }).count(), 0);
     console.log("Passed government treatment filter, aggregate response and synthetic reporting warning.");
 
@@ -294,7 +296,7 @@ async function run() {
     assert.equal(confirm.quantities[order.data.items[0].id], 4);
     const receipt = await dispenseResponse.json();
     step = "pharmacy dispensed state and replay";
-    await pharmacy.getByText(/^4 of 4 dispensed\b/).waitFor();
+    await pharmacy.getByText(/^4 \/ 4 dispensed\b/).waitFor();
     const replay = await (await api(pharmacy, dispense, { method: "POST", data: confirm })).json();
     assert.deepEqual(receipt.data, replay.data);
     await api(pharmacy, dispense, { method: "POST", data: { ...confirm, request_id: crypto.randomUUID() } }, 409);
