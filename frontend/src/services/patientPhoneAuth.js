@@ -62,10 +62,15 @@ export function phoneAuthError(error, fallback) {
     "auth/quota-exceeded": "This Firebase project has reached its phone verification quota.",
     "auth/unauthorized-domain": "This browser hostname is missing from Firebase Authentication's authorized domains.",
     "auth/app-not-authorized": "Firebase rejected this web app. Check its web configuration and API key restrictions.",
+    "auth/invalid-app-credential": "Firebase reCAPTCHA/app verification failed. Refresh the page and try again, or check API key and authorized domain settings.",
+    "auth/captcha-check-failed": "reCAPTCHA verification failed or expired. Please try again.",
+    "auth/missing-app-credential": "reCAPTCHA verification token was missing. Please try again.",
+    "auth/invalid-phone-number": "Enter a valid phone number in international format.",
+    "auth/internal-error": "Firebase Authentication encountered an internal error. Check Phone sign-in and test number configuration.",
   };
   if (error?.code) {
     if (messages[error.code]) return messages[error.code];
-    if (import.meta.env.MODE === "patient-test" && /^auth\/[a-z-]+$/.test(error.code)) {
+    if (/^auth\/[a-z-]+$/.test(error.code)) {
       return `${fallback} (${error.code})`;
     }
     return fallback;
