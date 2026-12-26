@@ -208,6 +208,8 @@ function MedicalRecordContent({
   const [showAlternativesModal, setShowAlternativesModal] = useState(false);
   const [copySuccess, setCopySuccess] = useState(false);
   const [showAllMedicines, setShowAllMedicines] = useState(false);
+  const [retryAttested, setRetryAttested] = useState(false);
+  const needsSyntheticAttestation = String(record?.validation_errors || "").toLowerCase().includes("unapproved_document");
 
   // Side-by-side review modal state
   const [previewState, setPreviewState] = useState({ loading: false, url: "", mimeType: "", error: "" });
@@ -601,7 +603,7 @@ function MedicalRecordContent({
   return (
     <div className="med-timeline-item">
       <div className="med-timeline-dot" aria-hidden="true" />
-      <article data-record-reference={record.file_url} className="med-card overflow-hidden transition-all duration-300 hover:shadow-sm bg-white border border-slate-200 rounded-xl p-3 sm:p-4">
+      <article data-record-reference={record.file_url} className="med-card min-w-0 max-w-full overflow-hidden transition-all duration-300 hover:shadow-sm bg-white border border-slate-200 rounded-xl p-3 sm:p-4">
         {/* Compact Header & Verification Badges */}
         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
           <div>
@@ -713,16 +715,30 @@ function MedicalRecordContent({
 
         {/* Manual review / provider fallback notice */}
         {(needsManualReview || record.ai_status === "AI_PROVIDER_UNAVAILABLE" || record.ai_status === "AI_PARSE_ERROR") && (
-          <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900">
-            {describeManualReview(record)}
+          <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 space-y-2">
+            <p>{describeManualReview(record)}</p>
+            {needsSyntheticAttestation && onRetryExtraction && !isDigital && !record.laboratory_id && (
+              <label className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50/90 px-2.5 py-2 text-xs text-emerald-900 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={retryAttested}
+                  disabled={retrying}
+                  onChange={(e) => setRetryAttested(e.target.checked)}
+                  className="mt-0.5 shrink-0"
+                />
+                <span>
+                  I confirm this document is synthetic or properly de-identified for external OCR.Space and Gemini AI extraction, then click <strong>Retry Extraction</strong>.
+                </span>
+              </label>
+            )}
           </div>
         )}
 
         {/* Workflow Actions */}
         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
-          <div className="flex items-center gap-2 w-full sm:w-auto">{renderQRSection()}</div>
+          <div className="flex items-center gap-2 w-full sm:w-auto min-w-0">{renderQRSection()}</div>
 
-          <div className="flex flex-wrap items-center gap-2 ml-auto shrink-0 text-xs">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:ml-auto min-w-0 text-xs">
             {isPrescription && !isDigital && !record.laboratory_id && onRetryExtraction && (
               <button
                 type="button"
@@ -755,7 +771,7 @@ function MedicalRecordContent({
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  onRetryExtraction(record);
+                  onRetryExtraction(record, retryAttested);
                 }}
                 disabled={retrying}
                 className="px-3 py-1.5 font-bold border border-blue-200 text-blue-700 bg-blue-50 rounded shadow-sm hover:bg-blue-100 disabled:opacity-50 transition-colors"

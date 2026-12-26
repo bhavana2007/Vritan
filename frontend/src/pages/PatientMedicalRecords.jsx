@@ -146,9 +146,9 @@ function PatientMedicalRecords() {
     }
   }
 
-  async function handleRetryExtraction(record) {
+  async function handleRetryExtraction(record, inlineAttested = false) {
     if (!record?.id || retryingRecordId) return;
-    let attested = deidentifiedAttestation;
+    let attested = Boolean(inlineAttested || deidentifiedAttestation);
     const reason = String(record?.validation_errors || "").toLowerCase();
     if (!attested && reason.includes("unapproved_document")) {
       const confirmed = window.confirm(
