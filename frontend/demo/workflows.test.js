@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {fetch as request,WebSocket as Assistant,localStorage} from './transport.js'
-import {today,notify} from './store.js'
+import {today,notify,records,rx,store} from './store.js'
+import {SAMPLE_ASSETS} from './documents.js'
 import {changeCode,codeFor,samePack,samples} from './prescriptions.js'
 import {STAKEHOLDER_NAV_DESCRIPTIONS} from '../src/config/stakeholderNavDescriptions.js'
 async function call(path,data,method=data?'POST':'GET'){
@@ -175,4 +177,20 @@ test('admin doctor statistics and hospital 7-day chart stay consistent',async()=
   assert.equal(statsAfter.doctors,statsAfter.verified_doctors+statsAfter.unverified_doctors)
   assert.equal(statsAfter.unverified_doctors,0)
   assert.equal(statsAfter.verified_doctors,statsBefore.verified_doctors+1)
+})
+test('all sample prescription, lab, and mixed radiology assets resolve to valid PNGs',()=>{
+  const expectedKeys=['SAMPLE-RX-1','SAMPLE-RX-2','SAMPLE-RX-3','SAMPLE-RX-4','SAMPLE-RX-5','SAMPLE-RX-6','report','scan']
+  for(const key of expectedKeys){
+    const asset=SAMPLE_ASSETS[key]
+    assert.ok(asset,`Missing SAMPLE_ASSETS entry for ${key}`)
+    const bytes=readFileSync(new URL(asset.url))
+    assert.ok(bytes.length>10000&&bytes.length<200000,`Unexpected PNG size for ${key}: ${bytes.length}`)
+    assert.deepEqual([...bytes.subarray(0,4)],[0x89,0x50,0x4e,0x47],`${key} should be a valid PNG`)
+  }
+  for(const item of rx){
+    assert.ok(SAMPLE_ASSETS[item.prescription_id],`Missing asset for ${item.prescription_id}`)
+  }
+  for(const record of records){
+    assert.ok(store.hasFile(record.id),`Missing file resolver for record ${record.id} (${record.original_filename})`)
+  }
 })

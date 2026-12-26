@@ -85,7 +85,7 @@ function route(path,p,method,body){
     return rx.filter(r=>matches(r,query)&&(!p.get('status')||p.get('status').toUpperCase()===r.status))
   if(path.startsWith('/prescriptions/')&&last==='view'){
     const r=rx.find(r=>r.prescription_id===parts[2])
-    if(r)return sampleFile('Prescription',[r.prescription_id,r.diagnosis,...r.medicines.map(m=>m.name+' '+m.dosage)].join('\n'),r.doctor_name)
+    if(r)return sampleFile(r.prescription_id)
   }
   if(path==='/lab/me')return lab
   if(write&&['/profile/lab-tech','/profile/patient','/doctor/me'].includes(path)){

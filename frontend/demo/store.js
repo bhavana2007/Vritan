@@ -68,7 +68,7 @@ export const slots=['09:30 AM','10:00 AM','11:30 AM','02:00 PM','04:30 PM','06:0
 const files=new Map()
 let seq=100
 export const records=examples.map(([kind,title,body],i)=>{
-  files.set(i+2,()=>sampleFile(title,body))
+  files.set(i+2,()=>sampleFile(kind))
   return {...classify(i+2,kind,title+'.png',title+'\nPatient: Asha Rao\nDoctor: Mira Sen\n'+body),
     verification_status:'verified',ai_summary:body}
 })
@@ -77,7 +77,7 @@ export const rx=samples.map(({id,ref,recordId,diagnosis,original:a,days})=>{
   const clinician=doctors[(id-1)%2].name
   const date=new Date(Date.now()-days*86400000).toISOString()
   const text=['Diagnosis: '+diagnosis,a.ingredient+' '+a.strength,a.product_name+' · 10 tablets',ref+' · '+today(-days)].join('\n')
-  files.set(recordId,()=>sampleFile('Prescription',text,clinician))
+  files.set(recordId,()=>sampleFile(ref))
   const record=classify(recordId,'prescription',ref+'.png','Prescription\nPatient: Asha Rao\nDoctor: '+clinician+'\n'+text)
   records.push({...record,uploaded_at:date,prescription_id:ref,prescription_issue_date:today(-days)})
   return {id,prescription_id:ref,patient_id:1,patient_name:patient.name,patient_uid:patient.uid,
@@ -150,6 +150,7 @@ export const store={
     return r
   },
   file(id){return files.get(Number(id))?.()},
+  hasFile(id){return files.has(Number(id))},
   remove(id){
     const index=records.findIndex(r=>r.id==id)
     if(index>=0) records.splice(index,1)

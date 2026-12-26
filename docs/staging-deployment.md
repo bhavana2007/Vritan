@@ -1,6 +1,28 @@
 # VRITAN staging deployment
 
-Staging is for approved testers and synthetic data. The release uses Vercel for the SPA, one FastAPI worker on Railway, a fresh private MariaDB service with a persistent volume, a dedicated Firebase project, and private S3-compatible storage. The [security checklist](staging-security-checklist.md) and [test report](staging-test-report.md) govern promotion.
+Staging is for approved testers and synthetic data. The [security checklist](staging-security-checklist.md) and [test report](staging-test-report.md) govern promotion.
+
+## Existing Vercel and Render deployment
+
+The [hosted frontend](https://vritan-pied.vercel.app/) uses **Vritan-1** on Render for HTTPS and the `/voice/ws` WebSocket. Before a release, confirm the API origin in the deployed frontend and compare it with the service URL. The [public demo](https://vritan-pied.vercel.app/demo) runs separately with fictional data. A working demo alone cannot establish API health.
+
+| Render setting | Active API |
+| --- | --- |
+| Service | Vritan-1 · https://vritan-1.onrender.com |
+| Branch and root directory | `main` · `backend` |
+| Runtime | Native Python 3.12 (existing `PYTHON_VERSION` setting) |
+| Build | `pip install -r requirements.txt` |
+| Start | `uvicorn main:app --host 0.0.0.0 --port $PORT` |
+
+Keep Auto-Deploy off on the unused **Vritan** service. Its repository-root build cannot find `backend/requirements.txt`, and its placeholder WSGI command cannot serve the FastAPI application. Keep credentials and workers confined to the active API. The root Docker blueprint describes a separate setup.
+
+Check the release commit, backend tests, dependency consistency, frontend lint and builds before deploying. In a clean test environment from `backend/`, install both requirement sets with `python -m pip install -r requirements.txt -r tests/requirements.txt`. Run `python -m pip check` and `python -m pytest tests -rs` with isolated fixtures. Keep the test dependencies out of the Render build.
+
+Confirm the expected commit is live on Vritan-1 and [health](https://vritan-1.onrender.com/health) and [readiness](https://vritan-1.onrender.com/ready) both return HTTP 200. Readiness checks database connectivity and hosted storage. If startup validation reports missing schema, review the [migration guide](staging-database-migrations.md) before any separately approved migration. Never reset the database as part of deployment.
+
+## Separate Railway rollout
+
+The following provisioning instructions describe an alternative rollout with a Railway API worker and a fresh database. Skip provisioning when maintaining the existing Render API.
 
 ## Approval and source preparation
 

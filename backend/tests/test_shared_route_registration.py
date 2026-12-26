@@ -2,6 +2,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from fastapi import routing
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
@@ -23,10 +24,15 @@ SHARED_ROUTES = [
 
 @pytest.mark.parametrize(("method", "path", "handler"), SHARED_ROUTES)
 def test_shared_http_route_uses_one_authenticated_handler(method, path, handler):
+    # Newer FastAPI keeps included routers nested. Use their effective paths,
+    # including prefixes, while retaining support for older flat route lists.
+    routes = routing.iter_route_contexts(app.routes) if hasattr(routing, "iter_route_contexts") else app.routes
     matches = [
         route
-        for route in app.routes
-        if isinstance(route, APIRoute) and route.path == path and method in route.methods
+        for route in routes
+        if isinstance(getattr(route, "original_route", route), APIRoute)
+        and route.path == path
+        and method in route.methods
     ]
     assert [(route.endpoint.__module__, route.endpoint.__name__) for route in matches] == [
         ("routers.auth", handler)

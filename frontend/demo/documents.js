@@ -44,23 +44,22 @@ export const examples=[
   ['report','Laboratory report','Complete blood count\nHaemoglobin: 13.8 g/dL\nWhite blood cells: 6.8 x 10^9/L'],
   ['scan','Radiology report','Chest X-ray\nFindings: Clear lung fields\nImpression: No focal opacity'],
 ]
-export function sampleFile(title='Prescription',text='Diagnosis: Demo follow-up\nVitamin D 400 IU',clinician='Mira Sen'){
-  const canvas=document.createElement('canvas')
-  canvas.width=1280
-  canvas.height=850
-  const ctx=canvas.getContext('2d')
-  ctx.fillStyle='#fff'
-  ctx.fillRect(0,0,1280,850)
-  ctx.fillStyle='#173e7e'
-  ctx.font='bold 48px Arial'
-  ctx.fillText('Cedar Clinic    /    '+title,70,104)
-  ctx.fillRect(70,145,1140,4)
-  ctx.fillStyle='#172337'
-  ctx.font='36px Arial'
-  ;['Patient: Asha Rao','Doctor: '+clinician,...text.split('\n')].forEach((line,i)=>ctx.fillText(line,70,240+80*i))
-  ctx.font='bold 28px Arial'
-  ctx.fillText('FICTIONAL SAMPLE    /    NOT FOR CLINICAL USE',70,770)
-  return new Promise(resolve=>canvas.toBlob(blob=>resolve(new File([blob],title+'.png',{type:'image/png'}))))
+export const SAMPLE_ASSETS={
+  'SAMPLE-RX-1':{url:new URL('./assets/sample-rx-1.png',import.meta.url).href,filename:'SAMPLE-RX-1.png'},
+  'SAMPLE-RX-2':{url:new URL('./assets/sample-rx-2.png',import.meta.url).href,filename:'SAMPLE-RX-2.png'},
+  'SAMPLE-RX-3':{url:new URL('./assets/sample-rx-3.png',import.meta.url).href,filename:'SAMPLE-RX-3.png'},
+  'SAMPLE-RX-4':{url:new URL('./assets/sample-rx-4.png',import.meta.url).href,filename:'SAMPLE-RX-4.png'},
+  'SAMPLE-RX-5':{url:new URL('./assets/sample-rx-5.png',import.meta.url).href,filename:'SAMPLE-RX-5.png'},
+  'SAMPLE-RX-6':{url:new URL('./assets/sample-rx-6.png',import.meta.url).href,filename:'SAMPLE-RX-6.png'},
+  report:{url:new URL('./assets/sample-lab-report.png',import.meta.url).href,filename:'Laboratory report.png'},
+  scan:{url:new URL('./assets/sample-radiology-mixed.png',import.meta.url).href,filename:'Radiology report.png'},
+}
+
+export async function sampleFile(keyOrTitle='SAMPLE-RX-1'){
+  const asset=SAMPLE_ASSETS[keyOrTitle]||SAMPLE_ASSETS['SAMPLE-RX-1']
+  const response=await globalThis.fetch(asset.url)
+  const blob=await response.blob()
+  return new File([blob],asset.filename,{type:'image/png'})
 }
 
 export function classify(id,kind,name,text,notes='',manual=false){
