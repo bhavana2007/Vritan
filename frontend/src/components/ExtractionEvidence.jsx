@@ -67,7 +67,7 @@ export default function ExtractionEvidence({ recordId, evidence, onRefresh, canR
   }
 
   return (
-    <details className="mt-3 rounded-lg border border-slate-200 px-3 py-2.5 text-sm text-slate-700">
+    <details className="mt-2 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700">
       <summary className="cursor-pointer font-semibold text-slate-900">How is confidence calculated?</summary>
       {!evidence ? (
         <p className="mt-3">Retry extraction to see how source evidence supports this document’s fields.</p>

@@ -207,7 +207,8 @@ function MedicalRecordContent({
   const [showReviewModal, setShowReviewModal] = useState(false);
   const [showAlternativesModal, setShowAlternativesModal] = useState(false);
   const [copySuccess, setCopySuccess] = useState(false);
-  const [showAllMedicines, setShowAllMedicines] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
   const [retryAttested, setRetryAttested] = useState(false);
   const needsSyntheticAttestation = String(record?.validation_errors || "").toLowerCase().includes("unapproved_document");
 
@@ -515,74 +516,48 @@ function MedicalRecordContent({
   const subtitleDoc = titleIncludesDoctor ? "" : ` · ${cleanDocName}`;
   const headerSubtitle = `${issueDateLabel}${subtitleDoc}${cleanHospName}`;
 
-  const renderQRSection = () => {
+  const renderPrimaryQRButton = () => {
     if (!isPrescription || !allowQr || needsManualReview) return null;
 
     if (localQrStatus === "active") {
       return (
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-bold text-emerald-700 flex items-center gap-1 bg-emerald-50 px-2 py-1 rounded border border-emerald-100 text-[10px] sm:text-xs">
-            {isDispensable ? "Dispensing QR Active" : "Document-Sharing QR Active (Not for Dispensing)"}
-          </span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              setShowQrModal(true);
-            }}
-            className="px-2 py-1 bg-blue-50 text-blue-700 hover:bg-blue-100 font-bold rounded border border-blue-100 transition-colors text-[10px] sm:text-xs"
-          >
-            View QR
-          </button>
-          <button
-            type="button"
-            onClick={handleShare}
-            className="px-2 py-1 bg-slate-100 text-slate-700 hover:bg-slate-200 font-bold rounded border border-slate-200 transition-colors text-[10px] sm:text-xs"
-          >
-            Share
-          </button>
-          <button
-            type="button"
-            onClick={handleRevokeQR}
-            disabled={isRevoking}
-            className="px-2 py-1 bg-red-50 text-red-700 hover:bg-red-100 font-bold rounded border border-red-100 transition-colors disabled:opacity-50 text-[10px] sm:text-xs"
-          >
-            {isRevoking ? "Revoking..." : "Revoke"}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setShowQrModal(true);
+          }}
+          className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 transition-colors min-h-[34px]"
+        >
+          View QR
+        </button>
       );
     }
 
     if (localQrStatus === "used") {
-      return <span className="text-xs font-semibold text-slate-600">Already dispensed</span>;
+      return (
+        <span className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-600">
+          Already dispensed
+        </span>
+      );
     }
 
     if (["revoked", "expired"].includes(localQrStatus)) {
       return (
-        <div className="flex items-center gap-2">
-          <span className="font-bold text-red-700 flex items-center gap-1 bg-red-50 px-2 py-1 rounded border border-red-100 text-[10px] sm:text-xs">
-            QR Revoked
-          </span>
-          <button
-            type="button"
-            onClick={handleGenerateQR}
-            disabled={isGenerating}
-            className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded transition-colors disabled:opacity-50 text-[10px] sm:text-xs"
-          >
-            {isGenerating ? "Generating..." : "Generate New QR"}
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleGenerateQR}
+          disabled={isGenerating}
+          className="inline-flex items-center gap-1 rounded-lg bg-blue-600 hover:bg-blue-700 px-2.5 py-1.5 text-xs font-semibold text-white transition-colors disabled:opacity-50 min-h-[34px]"
+        >
+          {isGenerating ? "Generating..." : "Generate New QR"}
+        </button>
       );
     }
 
-    // Uploaded records without verified doctor approval can only generate document-sharing QR if all fields reviewed (not unverified dispensing!)
     if (!isDigital && unverifiedCount > 0) {
-      return (
-        <span className="text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 rounded">
-          Unverified extraction — review details before sharing QR (never authorizes dispensing)
-        </span>
-      );
+      return null;
     }
 
     return (
@@ -590,31 +565,40 @@ function MedicalRecordContent({
         type="button"
         onClick={handleGenerateQR}
         disabled={isGenerating}
-        className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded transition-colors disabled:opacity-50 text-[10px] sm:text-xs"
+        className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 transition-colors disabled:opacity-50 min-h-[34px]"
       >
         {isGenerating ? "Generating..." : isDispensable ? "Generate Dispensing QR" : "Generate Document-Sharing QR"}
       </button>
     );
   };
 
-  const medicineSubset = showAllMedicines ? medicines : medicines.slice(0, 4);
-  const remainingMeds = Math.max(0, medicines.length - 4);
+  const compactMedicines = medicines.slice(0, 2);
+  const hiddenCompactMeds = Math.max(0, medicines.length - compactMedicines.length);
+  const qrActive = isPrescription && allowQr && !needsManualReview && localQrStatus === "active";
+  const hasMoreActions = Boolean(
+    (isPrescription && !isDigital && !record.laboratory_id && onRetryExtraction) ||
+    isPrescription ||
+    (onRetryExtraction && !isDigital && !record.laboratory_id) ||
+    qrActive ||
+    showDelete
+  );
 
   return (
     <div className="med-timeline-item">
       <div className="med-timeline-dot" aria-hidden="true" />
-      <article data-record-reference={record.file_url} className="med-card min-w-0 max-w-full overflow-hidden transition-all duration-300 hover:shadow-sm bg-white border border-slate-200 rounded-xl p-3 sm:p-4">
-        {/* Compact Header & Verification Badges */}
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-          <div>
-            <h3 className="text-sm sm:text-base font-bold text-slate-900 leading-tight">
-              <HighlightText text={headerTitle} query={searchQuery} />
-            </h3>
-            <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5">
-              {headerSubtitle}
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-1.5 text-[10px] sm:text-xs font-bold shrink-0">
+      <article
+        data-record-reference={record.file_url}
+        className="med-card min-w-0 max-w-full transition-all duration-200 hover:shadow-sm bg-white border border-slate-200 rounded-xl p-2.5 sm:p-3.5"
+      >
+        {/* Compact Header */}
+        <div className="min-w-0">
+          <h3 className="text-sm sm:text-[15px] font-bold text-slate-900 leading-snug break-words">
+            <HighlightText text={headerTitle} query={searchQuery} />
+          </h3>
+          <p className="text-[11px] sm:text-xs font-medium text-slate-600 mt-0.5 break-words">
+            {headerSubtitle}
+          </p>
+          <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] font-semibold">
             {isDoctorApproved ? (
               <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-emerald-800">
                 Doctor-Approved
@@ -633,92 +617,70 @@ function MedicalRecordContent({
               {isPrescription ? "Rx" : docTypeInfo.label}
             </span>
             {typeof evidence?.score === "number" && (
-              <span className="px-1.5 py-0.5 rounded border bg-slate-50 text-slate-600 border-slate-100">
-                Evidence {evidence.score.toFixed(1)} / 100
+              <span className="px-1.5 py-0.5 rounded border bg-slate-50 text-slate-700 border-slate-200">
+                Evidence {evidence.score.toFixed(1)}/100
               </span>
             )}
             {isPrescription && medicines.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded border bg-slate-50 text-slate-600 border-slate-100">
-                {medicines.length} Meds
+              <span className="px-1.5 py-0.5 rounded border bg-slate-50 text-slate-700 border-slate-200">
+                {medicines.length} {medicines.length === 1 ? "Med" : "Meds"}
+              </span>
+            )}
+            {qrActive && (
+              <span className="px-1.5 py-0.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-700">
+                {isDispensable ? "QR Active" : "Sharing QR"}
+              </span>
+            )}
+            {isPrescription && allowQr && !needsManualReview && ["revoked", "expired"].includes(localQrStatus) && (
+              <span className="px-1.5 py-0.5 rounded border border-red-200 bg-red-50 text-red-700">
+                QR Revoked
               </span>
             )}
           </div>
         </div>
 
-        {/* Separated Dates Strip */}
-        {isPrescription && (
-          <div className="mt-2.5 flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5">
-            <span>
-              <strong className="text-slate-700">Prescription Date:</strong>{" "}
-              <span className={!issueDateVal || issueDateStatus === "requires_review" ? "text-amber-800 font-semibold" : ""}>
-                {issueDateVal && issueDateStatus !== "requires_review" ? formatDateLong(issueDateVal) : "Prescription date requires review."}
-              </span>
-            </span>
-            {consultDateVal && (
-              <span>
-                <strong className="text-slate-700">Consultation:</strong> {formatDateLong(consultDateVal)}
-              </span>
-            )}
-            <span>
-              <strong className="text-slate-700">Uploaded:</strong> {formatDateLong(record.uploaded_at)}
-            </span>
-            {extractionDateVal && (
-              <span>
-                <strong className="text-slate-700">Extracted:</strong> {formatDateLong(extractionDateVal)}
-              </span>
-            )}
-            {lastModifiedVal && (
-              <span>
-                <strong className="text-slate-700">Last Modified:</strong> {formatDateLong(lastModifiedVal)}
-              </span>
-            )}
-          </div>
-        )}
-
-        {/* Medicines Section with OR Grouping */}
-        {isPrescription && medicines.length > 0 && (
-          <div className="mt-3 bg-slate-50/60 border border-slate-200 rounded-lg p-2.5">
-            <div className="flex items-center justify-between text-[10px] sm:text-xs mb-1.5">
-              <span className="font-bold text-slate-600">
-                {medicines.length} medicines ({verifiedCount} extracted, {unverifiedCount} require review)
-              </span>
-              {remainingMeds > 0 && !showAllMedicines && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setShowAllMedicines(true);
-                  }}
-                  className="text-blue-600 hover:text-blue-700 font-bold focus:outline-none"
-                >
-                  +{remainingMeds} more
-                </button>
-              )}
-            </div>
-            {renderGroupedMedicines(medicineSubset, searchQuery, record.id)}
-            {showAllMedicines && remainingMeds > 0 && (
+        {/* Concise Medicine or Document Summary (Collapsed Default) */}
+        {isPrescription && medicines.length > 0 && !showDetails && (
+          <div className="mt-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5 text-xs text-slate-700 space-y-1">
+            {compactMedicines.map((med, idx) => {
+              const parts = [med.strength || med.dosage, med.frequency, med.duration].filter(Boolean);
+              return (
+                <div key={idx} className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 leading-snug">
+                  <span className="font-semibold text-slate-900 break-words">{med.name || "Unknown Medicine"}</span>
+                  {parts.length > 0 && (
+                    <span className="text-[11px] text-slate-600 break-words">{parts.join(" · ")}</span>
+                  )}
+                </div>
+              );
+            })}
+            {hiddenCompactMeds > 0 && (
               <button
                 type="button"
                 onClick={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
-                  setShowAllMedicines(false);
+                  setShowDetails(true);
                 }}
-                className="mt-1.5 text-[10px] sm:text-xs text-slate-500 hover:text-slate-700 font-bold focus:outline-none"
+                className="text-[11px] font-semibold text-blue-700 hover:underline"
               >
-                Show less
+                +{hiddenCompactMeds} more {hiddenCompactMeds === 1 ? "medicine" : "medicines"}
               </button>
             )}
           </div>
         )}
 
-        {/* Manual review / provider fallback notice */}
+        {!isPrescription && record.ai_summary && !showDetails && (
+          <p className="mt-2 text-xs text-slate-600 line-clamp-2 break-words">
+            {record.ai_summary}
+          </p>
+        )}
+
+        {/* Important Warnings & Required Confirmation Controls (Always Visible) */}
         {(needsManualReview || record.ai_status === "AI_PROVIDER_UNAVAILABLE" || record.ai_status === "AI_PARSE_ERROR") && (
-          <div className="mt-2.5 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 space-y-2">
-            <p>{describeManualReview(record)}</p>
+          <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-900 space-y-1.5">
+            <p className="leading-snug">{describeManualReview(record)}</p>
             {needsSyntheticAttestation && onRetryExtraction && !isDigital && !record.laboratory_id && (
-              <label className="flex items-start gap-2 rounded-md border border-emerald-200 bg-emerald-50/90 px-2.5 py-2 text-xs text-emerald-900 cursor-pointer">
+              <label className="flex items-start gap-2 rounded border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[11px] text-emerald-900 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={retryAttested}
@@ -727,85 +689,227 @@ function MedicalRecordContent({
                   className="mt-0.5 shrink-0"
                 />
                 <span>
-                  I confirm this document is synthetic or properly de-identified for external OCR.Space and Gemini AI extraction, then click <strong>Retry Extraction</strong>.
+                  I confirm this document is synthetic or properly de-identified for OCR.Space + Gemini AI, then use <strong>More Actions → Retry Extraction</strong>.
                 </span>
               </label>
             )}
           </div>
         )}
 
-        {/* Workflow Actions */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
-          <div className="flex items-center gap-2 w-full sm:w-auto min-w-0">{renderQRSection()}</div>
+        {isPrescription && allowQr && !needsManualReview && !isDigital && unverifiedCount > 0 && localQrStatus !== "active" && localQrStatus !== "used" && (
+          <p className="mt-1.5 text-[11px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-2 py-1 rounded">
+            Unverified extraction — review details before sharing QR (never authorizes dispensing)
+          </p>
+        )}
 
-          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:ml-auto min-w-0 text-xs">
-            {isPrescription && !isDigital && !record.laboratory_id && onRetryExtraction && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  openReviewModal();
-                }}
-                className="px-3 py-1.5 font-bold border border-indigo-200 text-indigo-800 bg-indigo-50 rounded shadow-sm hover:bg-indigo-100 transition-colors"
-              >
-                Review &amp; Correct
-              </button>
-            )}
+        {/* Expandable Details Section (Progressive Disclosure) */}
+        {showDetails && (
+          <div className="mt-2.5 space-y-2 border-t border-slate-100 pt-2.5">
             {isPrescription && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setShowAlternativesModal(true);
-                }}
-                className="px-3 py-1.5 font-bold border border-emerald-200 text-emerald-700 bg-emerald-50 rounded shadow-sm hover:bg-emerald-600 hover:text-white transition-colors"
-              >
-                Find Affordable Alternatives
-              </button>
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5">
+                <span>
+                  <strong className="text-slate-700">Prescription Date:</strong>{" "}
+                  <span className={!issueDateVal || issueDateStatus === "requires_review" ? "text-amber-800 font-semibold" : ""}>
+                    {issueDateVal && issueDateStatus !== "requires_review" ? formatDateLong(issueDateVal) : "Prescription date requires review."}
+                  </span>
+                </span>
+                {consultDateVal && (
+                  <span>
+                    <strong className="text-slate-700">Consultation:</strong> {formatDateLong(consultDateVal)}
+                  </span>
+                )}
+                <span>
+                  <strong className="text-slate-700">Uploaded:</strong> {formatDateLong(record.uploaded_at)}
+                </span>
+                {extractionDateVal && (
+                  <span>
+                    <strong className="text-slate-700">Extracted:</strong> {formatDateLong(extractionDateVal)}
+                  </span>
+                )}
+                {lastModifiedVal && (
+                  <span>
+                    <strong className="text-slate-700">Last Modified:</strong> {formatDateLong(lastModifiedVal)}
+                  </span>
+                )}
+              </div>
             )}
-            {onRetryExtraction && !isDigital && !record.laboratory_id && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onRetryExtraction(record, retryAttested);
-                }}
-                disabled={retrying}
-                className="px-3 py-1.5 font-bold border border-blue-200 text-blue-700 bg-blue-50 rounded shadow-sm hover:bg-blue-100 disabled:opacity-50 transition-colors"
-              >
-                {retrying ? "Retrying..." : "Retry Extraction"}
-              </button>
+
+            {!isPrescription && (
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-slate-600 bg-slate-50 border border-slate-100 rounded-lg px-2.5 py-1.5">
+                <span>
+                  <strong className="text-slate-700">Uploaded:</strong> {formatDateLong(record.uploaded_at)}
+                </span>
+                {extractionDateVal && (
+                  <span>
+                    <strong className="text-slate-700">Extracted:</strong> {formatDateLong(extractionDateVal)}
+                  </span>
+                )}
+                {record.ai_summary && (
+                  <p className="w-full text-slate-700 mt-1">{record.ai_summary}</p>
+                )}
+              </div>
             )}
-            <button
-              type="button"
-              onClick={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onView(record);
-              }}
-              disabled={viewing}
-              className="px-3 py-1.5 font-bold border border-slate-200 text-slate-700 bg-white rounded shadow-sm hover:bg-slate-50 disabled:opacity-50 transition-colors"
-            >
-              {viewing ? "Opening..." : "View Original"}
-            </button>
-            {showDelete && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onDelete(record);
-                }}
-                disabled={deleting}
-                className="px-3 py-1.5 font-bold border border-red-200 text-red-600 bg-white rounded shadow-sm hover:bg-red-50 disabled:opacity-50 transition-colors"
-              >
-                {deleting ? "Deleting..." : "Delete"}
-              </button>
+
+            {isPrescription && medicines.length > 0 && (
+              <div className="bg-slate-50/60 border border-slate-200 rounded-lg p-2.5">
+                <div className="flex items-center justify-between text-[11px] mb-1.5">
+                  <span className="font-bold text-slate-600">
+                    {medicines.length} medicines ({verifiedCount} extracted, {unverifiedCount} require review)
+                  </span>
+                </div>
+                {renderGroupedMedicines(medicines, searchQuery, record.id)}
+              </div>
             )}
           </div>
+        )}
+
+        {/* Primary Actions Bar + More Actions Menu */}
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 text-xs">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onView(record);
+            }}
+            disabled={viewing}
+            className="inline-flex items-center rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition-colors min-h-[34px]"
+          >
+            {viewing ? "Opening..." : "View Original"}
+          </button>
+
+          {renderPrimaryQRButton()}
+
+          <button
+            type="button"
+            aria-expanded={showDetails}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setShowDetails((prev) => !prev);
+            }}
+            className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-100 transition-colors min-h-[34px]"
+          >
+            {showDetails ? "Hide Details" : "View Details"}
+          </button>
+
+          {hasMoreActions && (
+            <div className="relative ml-auto">
+              <button
+                type="button"
+                aria-expanded={showMoreMenu}
+                aria-haspopup="menu"
+                onClick={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setShowMoreMenu((prev) => !prev);
+                }}
+                className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-semibold text-slate-700 hover:bg-slate-50 transition-colors min-h-[34px]"
+              >
+                More Actions ▾
+              </button>
+              {showMoreMenu && (
+                <div
+                  role="menu"
+                  className="absolute right-0 z-30 mt-1 w-52 rounded-xl border border-slate-200 bg-white py-1 shadow-lg text-xs"
+                >
+                  {isPrescription && !isDigital && !record.laboratory_id && onRetryExtraction && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setShowMoreMenu(false);
+                        openReviewModal();
+                      }}
+                      className="block w-full px-3 py-2 text-left font-medium text-indigo-800 hover:bg-indigo-50"
+                    >
+                      Review &amp; Correct
+                    </button>
+                  )}
+                  {isPrescription && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setShowMoreMenu(false);
+                        setShowAlternativesModal(true);
+                      }}
+                      className="block w-full px-3 py-2 text-left font-medium text-emerald-700 hover:bg-emerald-50"
+                    >
+                      Find Affordable Alternatives
+                    </button>
+                  )}
+                  {onRetryExtraction && !isDigital && !record.laboratory_id && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={retrying}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setShowMoreMenu(false);
+                        onRetryExtraction(record, retryAttested);
+                      }}
+                      className="block w-full px-3 py-2 text-left font-medium text-blue-700 hover:bg-blue-50 disabled:opacity-50"
+                    >
+                      {retrying ? "Retrying..." : "Retry Extraction"}
+                    </button>
+                  )}
+                  {qrActive && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setShowMoreMenu(false);
+                          handleShare();
+                        }}
+                        className="block w-full px-3 py-2 text-left font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        Share QR
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isRevoking}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setShowMoreMenu(false);
+                          handleRevokeQR();
+                        }}
+                        className="block w-full px-3 py-2 text-left font-medium text-red-600 hover:bg-red-50 disabled:opacity-50"
+                      >
+                        {isRevoking ? "Revoking..." : "Revoke QR"}
+                      </button>
+                    </>
+                  )}
+                  {showDelete && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={deleting}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setShowMoreMenu(false);
+                        onDelete(record);
+                      }}
+                      className="block w-full px-3 py-2 text-left font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 border-t border-slate-100"
+                    >
+                      {deleting ? "Deleting..." : "Delete"}
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {!isDigital && !record.laboratory_id && (
