@@ -3,6 +3,7 @@ import PasswordInput from "../components/PasswordInput";
 import { API_BASE } from "../api";
 import { Link } from "react-router-dom";
 import { useState, useEffect } from "react";
+import { formatRetryAfterLabel } from "../utils/dateTime";
 import { apiClient, formatApiError } from "../api/client";
 
 function ProgressBar({ current, steps }) {
@@ -381,7 +382,7 @@ function DoctorRegister() {
         if (data.email_sent === true) {
           setOtpSuccess(data.message || "A verification code was sent to your email.");
         } else {
-          setOtpError(data.email_error || "Registration saved. The verification email could not be sent.");
+          setOtpError(data.email_error || "Registration saved, but OTP email delivery was blocked. Resume verification below when available.");
         }
       }
       setStep(data.status === "PENDING_ADMIN_APPROVAL" ? 6 : 5);
@@ -898,7 +899,7 @@ function DoctorRegister() {
 
               <div className="text-center text-xs">
                 {resendCountdown > 0 ? (
-                  <span className="text-slate-500">Resend code in {resendCountdown}s</span>
+                  <span className="text-slate-500">Resend available in {formatRetryAfterLabel(resendCountdown)}</span>
                 ) : (
                   <button
                     type="button"

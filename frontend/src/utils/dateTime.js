@@ -55,3 +55,13 @@ export function formatIndianShortDateTime(value, fallback = "Just now") {
     hour12: true,
   });
 }
+
+export function formatRetryAfterLabel(seconds) {
+  const total = Math.max(0, Math.ceil(Number(seconds) || 0));
+  if (total <= 90) return `${total}s`;
+  const hours = Math.floor(total / 3600);
+  const mins = Math.ceil((total % 3600) / 60);
+  const dur = hours > 0 ? `${hours}h ${mins}m` : `${mins}m`;
+  const nextAt = formatIndianShortDateTime(new Date(Date.now() + total * 1000), "");
+  return nextAt ? `${dur} (next available ${nextAt})` : dur;
+}

@@ -2,6 +2,7 @@ import VerificationEmailCorrection from "../components/VerificationEmailCorrecti
 import PasswordInput from "../components/PasswordInput";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useState, useEffect } from "react";
+import { formatRetryAfterLabel } from "../utils/dateTime";
 import { apiClient, formatApiError } from "../api/client";
 
 const normalizeError = (err, fallback) => formatApiError(err, fallback).message;
@@ -335,7 +336,7 @@ function Register() {
       if (res?.email_sent === true) {
         setOtpSuccess(res?.message || "A verification code was sent to your email.");
       } else {
-        setOtpError(res?.email_error || "Registration saved. The verification email could not be sent.");
+        setOtpError(res?.email_error || "Registration saved, but OTP email delivery was blocked. Resume verification below when available.");
       }
       setStep("otp");
     } catch (err) {
@@ -639,7 +640,7 @@ function Register() {
 
             <div className="text-center text-xs">
               {resendCountdown > 0 ? (
-                <span className="text-slate-500">Resend code in {resendCountdown}s</span>
+                <span className="text-slate-500">Resend available in {formatRetryAfterLabel(resendCountdown)}</span>
               ) : (
                 <button
                   type="button"

@@ -3,6 +3,7 @@ import PasswordInput from "../components/PasswordInput";
 import { API_BASE } from "../api";
 import { Link } from "react-router-dom";
 import { useState, useEffect, useCallback, useRef } from "react";
+import { formatRetryAfterLabel } from "../utils/dateTime";
 import { apiClient, formatApiError } from "../api/client";
 
 // Real-time validation API base
@@ -352,9 +353,9 @@ function HospitalRegister() {
       if (data.application_id) setApplicationId(data.application_id);
       setEmailSent(data.email_sent === true);
       if (data.email_sent !== true) {
-        setSuccessMessage("Registration saved.");
-        setErrorTitle("Email Delivery");
-        setErrorMessage(data.email_error || "The verification email could not be sent. Use Resend OTP below.");
+        setSuccessMessage("Registration saved (pending email verification).");
+        setErrorTitle("Email Delivery Blocked");
+        setErrorMessage(data.email_error || "OTP delivery was blocked. Resume verification below once available.");
         setResendCooldown(data.retry_after || 0);
       } else {
         setSuccessMessage(data.message || "Registration submitted successfully!");
@@ -550,7 +551,7 @@ function HospitalRegister() {
                       disabled={resendCooldown > 0 || resendLoading}
                       className="w-full py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold rounded-xl border border-slate-200 transition-colors disabled:opacity-50"
                     >
-                      {resendLoading ? "Resending..." : resendCooldown > 0 ? `Resend OTP (${resendCooldown}s)` : "Resend OTP"}
+                      {resendLoading ? "Resending..." : resendCooldown > 0 ? `Resend available in ${formatRetryAfterLabel(resendCooldown)}` : "Resend OTP"}
                     </button>
                   </div>
                 </form>

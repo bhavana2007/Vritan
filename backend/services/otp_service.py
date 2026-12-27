@@ -110,11 +110,14 @@ def delivery_response(delivery) -> dict:
                 "email_error": "The message was captured in the email sandbox.", "email_error_code": None,
                 "retry_after": None}
     sent = bool(delivery)
+    retry_after = delivery.retry_after if isinstance(delivery, EmailDelivery) else None
+    email_status = "sent" if sent else ("quota_exhausted" if retry_after else "delivery_failed")
     return {
         "email_sent": sent,
+        "email_status": email_status,
         "email_error": None if sent else delivery_error(delivery).detail,
         "email_error_code": delivery.code if isinstance(delivery, EmailDelivery) and not sent else None,
-        "retry_after": delivery.retry_after if isinstance(delivery, EmailDelivery) else None,
+        "retry_after": retry_after,
     }
 
 
@@ -301,7 +304,7 @@ def generate_verification_otp_with_status(db: Session, user_id: int, email: str)
     except HTTPException as exc:
         if exc.status_code != 429:
             raise
-        response = {"email_sent": False, "email_error": exc.detail, "email_error_code": "otp_rate_limited",
+        response = {"email_sent": False, "email_status": "quota_exhausted", "email_error": exc.detail, "email_error_code": "otp_rate_limited",
                     "retry_after": int(exc.headers["Retry-After"])}
     else:
         response = delivery_response(delivery)
