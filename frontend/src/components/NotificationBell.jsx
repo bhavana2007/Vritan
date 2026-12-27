@@ -80,7 +80,7 @@ function NotificationBell() {
       </button>
 
       {isOpen && (
-        <div className="absolute left-0 mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden z-[100] animate-fade-in text-left">
+        <div className="absolute right-0 mt-2 w-56 max-w-[calc(100vw-2rem)] bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden z-[100] animate-fade-in text-left">
           <div className="bg-slate-50 border-b border-slate-200 px-4 py-3 flex justify-between items-center">
             <h3 className="font-bold text-slate-800 text-sm">Notifications</h3>
             {unreadCount > 0 && (
